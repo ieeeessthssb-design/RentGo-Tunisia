@@ -1,0 +1,420 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart';
+
+import '../app.dart';
+import '../models.dart';
+import '../ui.dart';
+import 'active_rental_page.dart';
+
+class VehicleDetailPage extends StatefulWidget {
+  const VehicleDetailPage({super.key, required this.vehicle});
+
+  final Vehicle vehicle;
+
+  @override
+  State<VehicleDetailPage> createState() => _VehicleDetailPageState();
+}
+
+class _VehicleDetailPageState extends State<VehicleDetailPage> {
+  bool _busy = false;
+
+  Future<void> _startRide() async {
+    final scope = AppScope.of(context);
+    final token = scope.session.token;
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.of(context);
+
+    setState(() => _busy = true);
+    var openedRidePage = false;
+    try {
+      if (token == null) throw ApiException('Login required.');
+
+      final rental = await scope.api.startRental(
+        token: token,
+        vehicleId: widget.vehicle.id,
+        latitude: widget.vehicle.latitude,
+        longitude: widget.vehicle.longitude,
+      );
+
+      if (!mounted) return;
+      openedRidePage = true;
+      navigator.pushReplacement(
+        MaterialPageRoute(
+          builder: (_) => ActiveRentalPage(initialRental: rental),
+        ),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(content: Text('Unable to start ride: $e')),
+      );
+    } finally {
+      if (mounted && !openedRidePage) {
+        setState(() => _busy = false);
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final vehicle = widget.vehicle;
+    final color = statusColor(vehicle.status);
+
+    return Scaffold(
+      body: ListView(
+        padding: EdgeInsets.zero,
+        children: [
+          SizedBox(
+            height: 360,
+            child: Stack(
+              children: [
+                Positioned.fill(
+                  child: FlutterMap(
+                    options: MapOptions(
+                      initialCenter: LatLng(
+                        vehicle.latitude,
+                        vehicle.longitude,
+                      ),
+                      initialZoom: 14,
+                      interactionOptions: const InteractionOptions(
+                        flags:
+                            InteractiveFlag.drag |
+                            InteractiveFlag.pinchZoom |
+                            InteractiveFlag.doubleTapZoom,
+                      ),
+                    ),
+                    children: [
+                      TileLayer(
+                        urlTemplate:
+                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                        userAgentPackageName: 'com.rentgo.tunisia',
+                      ),
+                      MarkerLayer(
+                        markers: [
+                          Marker(
+                            point: LatLng(vehicle.latitude, vehicle.longitude),
+                            width: 52,
+                            height: 52,
+                            child: CircleAvatar(
+                              backgroundColor: const Color(0xFF16BFB8),
+                              child: Icon(
+                                vehicle.isBike
+                                    ? Icons.pedal_bike_rounded
+                                    : Icons.electric_scooter_rounded,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                Positioned(
+                  left: 20,
+                  top: 44,
+                  child: IconButton.filled(
+                    onPressed: () => Navigator.of(context).pop(),
+                    style: IconButton.styleFrom(backgroundColor: Colors.white),
+                    icon: const Icon(
+                      Icons.arrow_back_rounded,
+                      color: kRentGoText,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Transform.translate(
+            offset: const Offset(0, -74),
+            child: Container(
+              margin: const EdgeInsets.symmetric(horizontal: 12),
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 22),
+              decoration: const BoxDecoration(
+                color: Color(0xFF314143),
+                borderRadius: BorderRadius.vertical(
+                  top: Radius.circular(42),
+                  bottom: Radius.circular(28),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(child: _VehicleHeroVisual(vehicle: vehicle)),
+                      const SizedBox(width: 14),
+                      Column(
+                        children: [
+                          StatusPill(
+                            label: statusLabel(vehicle.status),
+                            color: color,
+                          ),
+                          const SizedBox(height: 12),
+                          Text(
+                            '${vehicle.batteryLevel}%',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 28,
+                              fontWeight: FontWeight.w900,
+                            ),
+                          ),
+                          const Text(
+                            'Batterie',
+                            style: TextStyle(color: Colors.white70),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    vehicle.isBike
+                        ? 'RentGo Electric Bike'
+                        : 'RentGo Electric Scooter',
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w900,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    'QR ${vehicle.qrCode ?? 'N/A'}',
+                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                      color: Colors.white.withValues(alpha: 0.84),
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  Row(
+                    children: [
+                      _SpecPill(
+                        icon: Icons.bolt_rounded,
+                        label: '${vehicle.batteryLevel}%',
+                      ),
+                      const SizedBox(width: 10),
+                      _SpecPill(
+                        icon: Icons.speed_rounded,
+                        label: vehicle.isBike ? '25 Km/h' : '40 Km/h',
+                      ),
+                      const SizedBox(width: 10),
+                      _SpecPill(
+                        icon: Icons.payments_rounded,
+                        label:
+                            '${vehicle.pricePerMinute.toStringAsFixed(3)} TND/min',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Transform.translate(
+            offset: const Offset(0, -54),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: _DetailAction(
+                      icon: Icons.schedule_rounded,
+                      label: 'Reserve',
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _DetailAction(
+                      icon: Icons.notifications_rounded,
+                      label: 'Ring',
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: _DetailAction(
+                      icon: Icons.report_problem_rounded,
+                      label: 'Issue',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          Transform.translate(
+            offset: const Offset(0, -36),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 20),
+              child: AppButton(
+                label: 'Start ride',
+                icon: Icons.play_arrow_rounded,
+                expanded: true,
+                isBusy: _busy,
+                onPressed: vehicle.status == 'available' && !_busy
+                    ? _startRide
+                    : null,
+              ),
+            ),
+          ),
+          const SizedBox(height: 0),
+          AppPanel(
+            margin: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Vehicle details',
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+                const SizedBox(height: 14),
+                _InfoRow(label: 'Vehicle id', value: vehicle.id),
+                const SizedBox(height: 10),
+                _InfoRow(
+                  label: 'Position',
+                  value:
+                      '${vehicle.latitude.toStringAsFixed(5)}, ${vehicle.longitude.toStringAsFixed(5)}',
+                ),
+                const SizedBox(height: 10),
+                _InfoRow(
+                  label: 'Status',
+                  value: statusLabel(vehicle.status),
+                  valueColor: color,
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _VehicleHeroVisual extends StatelessWidget {
+  const _VehicleHeroVisual({required this.vehicle});
+
+  final Vehicle vehicle;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      height: 178,
+      child: Stack(
+        alignment: Alignment.center,
+        children: [
+          Container(
+            width: 128,
+            height: 128,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.08),
+              shape: BoxShape.circle,
+            ),
+          ),
+          Icon(
+            vehicle.isBike
+                ? Icons.pedal_bike_rounded
+                : Icons.electric_scooter_rounded,
+            color: Colors.white,
+            size: vehicle.isBike ? 128 : 150,
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SpecPill extends StatelessWidget {
+  const _SpecPill({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+        decoration: BoxDecoration(
+          color: const Color(0xFF04A58C),
+          borderRadius: BorderRadius.circular(14),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Icon(icon, color: Colors.white, size: 16),
+            const SizedBox(width: 6),
+            Flexible(
+              child: Text(
+                label,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _DetailAction extends StatelessWidget {
+  const _DetailAction({required this.icon, required this.label});
+
+  final IconData icon;
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return OutlinedButton.icon(
+      onPressed: () {},
+      icon: Icon(icon, size: 16),
+      label: Text(label),
+      style: OutlinedButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+        foregroundColor: kRentGoText,
+        backgroundColor: Colors.white,
+        side: BorderSide.none,
+      ),
+    );
+  }
+}
+
+class _InfoRow extends StatelessWidget {
+  const _InfoRow({required this.label, required this.value, this.valueColor});
+
+  final String label;
+  final String value;
+  final Color? valueColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Expanded(
+          child: Text(
+            label,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: kRentGoText.withValues(alpha: 0.6),
+            ),
+          ),
+        ),
+        const SizedBox(width: 14),
+        Expanded(
+          child: Text(
+            value,
+            textAlign: TextAlign.right,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: valueColor ?? kRentGoText,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
