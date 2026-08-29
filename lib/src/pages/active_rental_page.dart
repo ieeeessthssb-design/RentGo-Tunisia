@@ -23,6 +23,7 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
   Rental? _rental;
   Timer? _timer;
   bool _initialized = false;
+  bool _paused = false;
 
   @override
   void didChangeDependencies() {
@@ -51,6 +52,21 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
   void dispose() {
     _timer?.cancel();
     super.dispose();
+  }
+
+  void _togglePause() {
+    setState(() => _paused = !_paused);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          _paused ? 'Location mise en pause.' : 'Location reprise.',
+        ),
+      ),
+    );
+    // TODO: remplacer par un vrai appel API une fois l'endpoint dispo, ex:
+    // final scope = AppScope.of(context);
+    // await scope.api.pauseRental(token: scope.session.token!, rentalId: rental.id);
+    // ou scope.api.resumeRental(...) selon _paused.
   }
 
   @override
@@ -137,7 +153,7 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
                           value: formatElapsedRideTime(
                             elapsed,
                           ).split('.').first,
-                          subtitle: 'En cours',
+                          subtitle: _paused ? 'En pause' : 'En cours',
                         ),
                       ),
                       const SizedBox(width: 14),
@@ -253,7 +269,7 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: OutlinedButton(
-                  onPressed: () {},
+                  onPressed: _togglePause,
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size.fromHeight(56),
                     foregroundColor: const Color(0xFF1CB7B0),
@@ -262,9 +278,9 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
                       width: 1.5,
                     ),
                   ),
-                  child: const Text(
-                    'Mettre en pause',
-                    style: TextStyle(fontWeight: FontWeight.w800),
+                  child: Text(
+                    _paused ? 'Reprendre' : 'Mettre en pause',
+                    style: const TextStyle(fontWeight: FontWeight.w800),
                   ),
                 ),
               ),

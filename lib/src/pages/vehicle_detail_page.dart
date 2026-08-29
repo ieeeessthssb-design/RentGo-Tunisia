@@ -6,6 +6,7 @@ import '../app.dart';
 import '../models.dart';
 import '../ui.dart';
 import 'active_rental_page.dart';
+import 'report_issue_page.dart';
 
 class VehicleDetailPage extends StatefulWidget {
   const VehicleDetailPage({super.key, required this.vehicle});
@@ -59,10 +60,33 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
     }
   }
 
+  void _reserveVehicle() {
+    // TODO: remplacer par scope.api.reserveVehicle(...) une fois l'endpoint dispo.
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Reservation en cours de developpement.')),
+    );
+  }
+
+  void _ringVehicle() {
+    // TODO: remplacer par scope.api.ringVehicle(widget.vehicle.id) une fois l'endpoint dispo.
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Le vehicule sonne...')),
+    );
+  }
+
+  Future<void> _reportIssue() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ReportIssuePage(vehicle: widget.vehicle),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final vehicle = widget.vehicle;
     final color = statusColor(vehicle.status);
+    final isAvailable = vehicle.status.trim().toLowerCase() == 'available';
 
     return Scaffold(
       body: ListView(
@@ -213,7 +237,7 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
             ),
           ),
           Transform.translate(
-            offset: const Offset(0, -54),
+            offset: const Offset(0, -20),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: Row(
@@ -222,6 +246,7 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
                     child: _DetailAction(
                       icon: Icons.schedule_rounded,
                       label: 'Reserve',
+                      onPressed: _reserveVehicle,
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -229,6 +254,7 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
                     child: _DetailAction(
                       icon: Icons.notifications_rounded,
                       label: 'Ring',
+                      onPressed: _ringVehicle,
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -236,6 +262,7 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
                     child: _DetailAction(
                       icon: Icons.report_problem_rounded,
                       label: 'Issue',
+                      onPressed: _reportIssue,
                     ),
                   ),
                 ],
@@ -243,7 +270,7 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
             ),
           ),
           Transform.translate(
-            offset: const Offset(0, -36),
+            offset: const Offset(0, -2),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: AppButton(
@@ -251,9 +278,7 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
                 icon: Icons.play_arrow_rounded,
                 expanded: true,
                 isBusy: _busy,
-                onPressed: vehicle.status == 'available' && !_busy
-                    ? _startRide
-                    : null,
+                onPressed: isAvailable && !_busy ? _startRide : null,
               ),
             ),
           ),
@@ -297,25 +322,36 @@ class _VehicleHeroVisual extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final imagePath = vehicle.isBike
+        ? 'assets/images/bike.png'
+        : 'assets/images/scooter.png';
+
     return SizedBox(
-      height: 178,
+      height: 240,
       child: Stack(
         alignment: Alignment.center,
         children: [
           Container(
-            width: 128,
-            height: 128,
+            width: 170,
+            height: 170,
             decoration: BoxDecoration(
               color: Colors.white.withValues(alpha: 0.08),
               shape: BoxShape.circle,
             ),
           ),
-          Icon(
-            vehicle.isBike
-                ? Icons.pedal_bike_rounded
-                : Icons.electric_scooter_rounded,
-            color: Colors.white,
-            size: vehicle.isBike ? 128 : 150,
+          Image.asset(
+            imagePath,
+            height: 240,
+            fit: BoxFit.contain,
+            errorBuilder: (context, error, stackTrace) {
+              return Icon(
+                vehicle.isBike
+                    ? Icons.pedal_bike_rounded
+                    : Icons.electric_scooter_rounded,
+                color: Colors.white,
+                size: vehicle.isBike ? 170 : 190,
+              );
+            },
           ),
         ],
       ),
@@ -362,15 +398,20 @@ class _SpecPill extends StatelessWidget {
 }
 
 class _DetailAction extends StatelessWidget {
-  const _DetailAction({required this.icon, required this.label});
+  const _DetailAction({
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
 
   final IconData icon;
   final String label;
+  final VoidCallback onPressed;
 
   @override
   Widget build(BuildContext context) {
     return OutlinedButton.icon(
-      onPressed: () {},
+      onPressed: onPressed,
       icon: Icon(icon, size: 16),
       label: Text(label),
       style: OutlinedButton.styleFrom(
