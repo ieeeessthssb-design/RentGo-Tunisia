@@ -12,6 +12,15 @@ class SessionController {
     _session = session;
   }
 
+  void updateWalletBalance(double balance) {
+    final current = _session;
+    if (current == null) return;
+    _session = UserSession(
+      token: current.token,
+      user: current.user.copyWith(walletBalance: balance),
+    );
+  }
+
   void clear() {
     _session = null;
   }

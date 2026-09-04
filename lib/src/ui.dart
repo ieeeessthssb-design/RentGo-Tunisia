@@ -57,6 +57,8 @@ Color statusColor(String status) {
   switch (status) {
     case 'available':
       return const Color(0xFF0F766E);
+    case 'booked':
+      return const Color(0xFFEA580C);
     case 'in_use':
       return const Color(0xFFF59E0B);
     case 'maintenance':
@@ -78,6 +80,8 @@ String statusLabel(String status) {
   switch (status) {
     case 'available':
       return 'Available';
+    case 'booked':
+      return 'Booked';
     case 'in_use':
       return 'In use';
     case 'maintenance':

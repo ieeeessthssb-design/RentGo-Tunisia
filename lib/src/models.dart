@@ -35,8 +35,10 @@ class AppUser {
     required this.phoneNumber,
     required this.role,
     this.cin,
+    this.email,
     this.isVerified,
     this.isSuspended,
+    this.walletBalance = 0,
     this.createdAt,
   });
 
@@ -45,9 +47,28 @@ class AppUser {
   final String phoneNumber;
   final String role;
   final String? cin;
+  final String? email;
   final bool? isVerified;
   final bool? isSuspended;
+  final double walletBalance;
   final DateTime? createdAt;
+
+  bool get hasWalletFunds => walletBalance > 0;
+
+  AppUser copyWith({double? walletBalance}) {
+    return AppUser(
+      id: id,
+      fullName: fullName,
+      phoneNumber: phoneNumber,
+      role: role,
+      cin: cin,
+      email: email,
+      isVerified: isVerified,
+      isSuspended: isSuspended,
+      walletBalance: walletBalance ?? this.walletBalance,
+      createdAt: createdAt,
+    );
+  }
 
   factory AppUser.fromJson(Map<String, dynamic> json) {
     return AppUser(
@@ -56,8 +77,10 @@ class AppUser {
       phoneNumber: _pickString(json, ['phoneNumber', 'phone_number']),
       role: _pickString(json, ['role']) == '' ? 'user' : _pickString(json, ['role']),
       cin: json['cin']?.toString(),
+      email: json['email']?.toString(),
       isVerified: json['isVerified'] ?? json['is_verified'],
       isSuspended: json['isSuspended'] ?? json['is_suspended'],
+      walletBalance: _asDouble(json['walletBalance'] ?? json['wallet_balance']) ?? 0,
       createdAt: _asDateTime(json['createdAt'] ?? json['created_at']),
     );
   }
@@ -80,6 +103,7 @@ class Vehicle {
     required this.longitude,
     required this.pricePerMinute,
     this.qrCode,
+    this.bookedByUserId,
     this.createdAt,
   });
 
@@ -91,10 +115,35 @@ class Vehicle {
   final double longitude;
   final double pricePerMinute;
   final String? qrCode;
+  final String? bookedByUserId;
   final DateTime? createdAt;
 
   bool get isBike => type.toLowerCase() == 'bike';
   String get typeLabel => isBike ? 'Bike' : 'Scooter';
+  bool get isAvailable => status.trim().toLowerCase() == 'available';
+  bool get isBooked => status.trim().toLowerCase() == 'booked';
+
+  bool isReservedBy(String? userId) {
+    if (userId == null || userId.isEmpty || bookedByUserId == null) return false;
+    return isBooked && bookedByUserId == userId;
+  }
+
+  bool canStartRide(String? userId) => isAvailable || isReservedBy(userId);
+
+  Vehicle copyWith({String? status, String? bookedByUserId}) {
+    return Vehicle(
+      id: id,
+      type: type,
+      status: status ?? this.status,
+      batteryLevel: batteryLevel,
+      latitude: latitude,
+      longitude: longitude,
+      pricePerMinute: pricePerMinute,
+      qrCode: qrCode,
+      bookedByUserId: bookedByUserId ?? this.bookedByUserId,
+      createdAt: createdAt,
+    );
+  }
 
   factory Vehicle.fromJson(Map<String, dynamic> json) {
     return Vehicle(
@@ -106,7 +155,63 @@ class Vehicle {
       longitude: _asDouble(json['longitude']) ?? 0,
       pricePerMinute: _asDouble(json['price_per_minute'] ?? json['pricePerMinute']) ?? 0,
       qrCode: json['qr_code']?.toString() ?? json['qrCode']?.toString(),
+      bookedByUserId: json['booked_by_user_id']?.toString() ?? json['bookedByUserId']?.toString(),
       createdAt: _asDateTime(json['created_at'] ?? json['createdAt']),
+    );
+  }
+}
+
+class WalletTransaction {
+  const WalletTransaction({
+    required this.id,
+    required this.amount,
+    required this.direction,
+    required this.method,
+    required this.status,
+    this.reference,
+    this.rentalId,
+    this.createdAt,
+  });
+
+  final String id;
+  final double amount;
+  final String direction;
+  final String method;
+  final String status;
+  final String? reference;
+  final String? rentalId;
+  final DateTime? createdAt;
+
+  factory WalletTransaction.fromJson(Map<String, dynamic> json) {
+    return WalletTransaction(
+      id: _pickString(json, ['id']),
+      amount: _asDouble(json['amount']) ?? 0,
+      direction: _pickString(json, ['direction']),
+      method: _pickString(json, ['method']),
+      status: _pickString(json, ['status']),
+      reference: json['reference']?.toString(),
+      rentalId: json['rental_id']?.toString() ?? json['rentalId']?.toString(),
+      createdAt: _asDateTime(json['created_at'] ?? json['createdAt']),
+    );
+  }
+}
+
+class WalletInfo {
+  const WalletInfo({required this.balance, this.transactions = const []});
+
+  final double balance;
+  final List<WalletTransaction> transactions;
+
+  factory WalletInfo.fromJson(Map<String, dynamic> json) {
+    final rawTransactions = json['transactions'];
+    return WalletInfo(
+      balance: _asDouble(json['walletBalance'] ?? json['wallet_balance']) ?? 0,
+      transactions: rawTransactions is List
+          ? rawTransactions
+              .whereType<Map>()
+              .map((item) => WalletTransaction.fromJson(Map<String, dynamic>.from(item)))
+              .toList()
+          : const [],
     );
   }
 }

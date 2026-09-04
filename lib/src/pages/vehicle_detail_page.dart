@@ -7,6 +7,7 @@ import '../models.dart';
 import '../ui.dart';
 import 'active_rental_page.dart';
 import 'report_issue_page.dart';
+import 'wallet_page.dart';
 
 class VehicleDetailPage extends StatefulWidget {
   const VehicleDetailPage({super.key, required this.vehicle});
@@ -18,13 +19,47 @@ class VehicleDetailPage extends StatefulWidget {
 }
 
 class _VehicleDetailPageState extends State<VehicleDetailPage> {
+  late Vehicle _vehicle = widget.vehicle;
   bool _busy = false;
+  bool _reserving = false;
+
+  bool get _hasWalletFunds =>
+      AppScope.of(context).session.user?.hasWalletFunds ?? false;
+
+  Future<void> _openWallet() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const WalletPage()),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _requireWallet() async {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Rechargez votre wallet (solde 0 TND) avant de reserver ou demarrer.'),
+      ),
+    );
+    await _openWallet();
+  }
 
   Future<void> _startRide() async {
     final scope = AppScope.of(context);
     final token = scope.session.token;
     final navigator = Navigator.of(context);
     final messenger = ScaffoldMessenger.of(context);
+    final userId = scope.session.user?.id;
+
+    if (!_hasWalletFunds) {
+      await _requireWallet();
+      return;
+    }
+
+    if (!_vehicle.canStartRide(userId)) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Ce vehicule est ${statusLabel(_vehicle.status).toLowerCase()}.')),
+      );
+      return;
+    }
 
     setState(() => _busy = true);
     var openedRidePage = false;
@@ -33,9 +68,9 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
 
       final rental = await scope.api.startRental(
         token: token,
-        vehicleId: widget.vehicle.id,
-        latitude: widget.vehicle.latitude,
-        longitude: widget.vehicle.longitude,
+        vehicleId: _vehicle.id,
+        latitude: _vehicle.latitude,
+        longitude: _vehicle.longitude,
       );
 
       if (!mounted) return;
@@ -48,6 +83,7 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
     } on ApiException catch (e) {
       if (!mounted) return;
       messenger.showSnackBar(SnackBar(content: Text(e.message)));
+      if (e.statusCode == 402) await _openWallet();
     } catch (e) {
       if (!mounted) return;
       messenger.showSnackBar(
@@ -60,11 +96,42 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
     }
   }
 
-  void _reserveVehicle() {
-    // TODO: remplacer par scope.api.reserveVehicle(...) une fois l'endpoint dispo.
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Reservation en cours de developpement.')),
-    );
+  Future<void> _reserveVehicle() async {
+    final scope = AppScope.of(context);
+    final token = scope.session.token;
+    final messenger = ScaffoldMessenger.of(context);
+
+    if (!_hasWalletFunds) {
+      await _requireWallet();
+      return;
+    }
+
+    if (!_vehicle.isAvailable) {
+      messenger.showSnackBar(
+        SnackBar(content: Text('Ce vehicule est ${statusLabel(_vehicle.status).toLowerCase()}.')),
+      );
+      return;
+    }
+
+    setState(() => _reserving = true);
+    try {
+      if (token == null) throw ApiException('Login required.');
+      final reserved = await scope.api.reserveVehicle(token, _vehicle.id);
+      if (!mounted) return;
+      setState(() => _vehicle = reserved);
+      messenger.showSnackBar(
+        const SnackBar(content: Text('Vehicule reserve. Il apparait comme booked.')),
+      );
+    } on ApiException catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text(e.message)));
+      if (e.statusCode == 402) await _openWallet();
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(SnackBar(content: Text('Reservation impossible: $e')));
+    } finally {
+      if (mounted) setState(() => _reserving = false);
+    }
   }
 
   void _ringVehicle() {
@@ -84,9 +151,10 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
 
   @override
   Widget build(BuildContext context) {
-    final vehicle = widget.vehicle;
+    final vehicle = _vehicle;
     final color = statusColor(vehicle.status);
-    final isAvailable = vehicle.status.trim().toLowerCase() == 'available';
+    final userId = AppScope.of(context).session.user?.id;
+    final canStart = vehicle.canStartRide(userId) && _hasWalletFunds && !_busy;
 
     return Scaffold(
       body: ListView(
@@ -245,8 +313,8 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
                   Expanded(
                     child: _DetailAction(
                       icon: Icons.schedule_rounded,
-                      label: 'Reserve',
-                      onPressed: _reserveVehicle,
+                      label: _reserving ? '...' : 'Reserve',
+                      onPressed: vehicle.isAvailable && !_reserving ? _reserveVehicle : null,
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -273,12 +341,16 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
             offset: const Offset(0, -2),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
-              child: AppButton(
-                label: 'Start ride',
-                icon: Icons.play_arrow_rounded,
+              child:               AppButton(
+                label: _hasWalletFunds ? 'Start ride' : 'Recharger le wallet',
+                icon: _hasWalletFunds ? Icons.play_arrow_rounded : Icons.account_balance_wallet_rounded,
                 expanded: true,
                 isBusy: _busy,
-                onPressed: isAvailable && !_busy ? _startRide : null,
+                onPressed: _busy
+                    ? null
+                    : (_hasWalletFunds
+                        ? (canStart ? _startRide : null)
+                        : _openWallet),
               ),
             ),
           ),
@@ -406,7 +478,7 @@ class _DetailAction extends StatelessWidget {
 
   final IconData icon;
   final String label;
-  final VoidCallback onPressed;
+  final VoidCallback? onPressed;
 
   @override
   Widget build(BuildContext context) {

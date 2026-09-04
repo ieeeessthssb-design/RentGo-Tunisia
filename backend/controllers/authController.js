@@ -31,22 +31,35 @@ function isValidPhoneNumber(phoneNumber) {
     return /^\+216\d{8}$/.test(phoneNumber);
 }
 
+function normalizeEmail(value) {
+    return String(value || '').trim().replace(/\\@/g, '@').toLowerCase();
+}
+
+function isValidEmail(email) {
+    return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
 // --------------------------------------------------------------
 // 1. INSCRIPTION — POST /api/auth/register
 // --------------------------------------------------------------
 // L'utilisateur envoie : nom complet, numéro de téléphone, CIN, mot de passe
 async function register(req, res) {
     // req.body = les données envoyées par l'app Flutter en JSON
-    const { fullName, phoneNumber, cin, password } = req.body;
+    const { fullName, phoneNumber, email, cin, password } = req.body;
     const normalizedPhoneNumber = normalizePhoneNumber(phoneNumber);
+    const normalizedEmail = normalizeEmail(email);
 
     // Vérification simple : tous les champs obligatoires sont-ils remplis ?
-    if (!fullName || !phoneNumber || !password) {
-        return res.status(400).json({ message: 'Nom, téléphone et mot de passe sont obligatoires.' });
+    if (!fullName || !phoneNumber || !email || !password) {
+        return res.status(400).json({ message: 'Nom, téléphone, email et mot de passe sont obligatoires.' });
     }
 
     if (!isValidPhoneNumber(normalizedPhoneNumber)) {
         return res.status(400).json({ message: 'Numéro invalide. Format attendu: +216XXXXXXXX.' });
+    }
+
+    if (!isValidEmail(normalizedEmail)) {
+        return res.status(400).json({ message: 'Adresse email invalide.' });
     }
 
     try {
@@ -57,44 +70,68 @@ async function register(req, res) {
         try {
             await client.query('BEGIN');
 
-            // On verrouille le numéro pendant l'inscription pour éviter deux
-            // créations concurrentes avec le même téléphone.
+            // On verrouille le numéro/email pendant l'inscription pour éviter
+            // deux créations concurrentes avec les mêmes identifiants.
             const existingUser = await client.query(
-                'SELECT id, is_verified FROM users WHERE phone_number = $1 FOR UPDATE',
-                [normalizedPhoneNumber],
+                'SELECT id, is_verified, phone_number, email FROM users WHERE phone_number = $1 OR email = $2 FOR UPDATE',
+                [normalizedPhoneNumber, normalizedEmail],
             );
 
-            if (existingUser.rows[0]?.is_verified) {
+            const verifiedPhone = existingUser.rows.find(
+                (user) => user.is_verified && user.phone_number === normalizedPhoneNumber,
+            );
+            const verifiedEmail = existingUser.rows.find(
+                (user) => user.is_verified && user.email === normalizedEmail,
+            );
+
+            if (verifiedPhone) {
                 await client.query('ROLLBACK');
                 return res.status(409).json({ message: 'Ce numéro de téléphone est déjà utilisé.' });
+            }
+
+            if (verifiedEmail) {
+                await client.query('ROLLBACK');
+                return res.status(409).json({ message: 'Cette adresse email est déjà utilisée.' });
+            }
+
+            const reusableUser = existingUser.rows.find((user) => user.phone_number === normalizedPhoneNumber);
+            const conflictingDraft = existingUser.rows.find((user) => user.id !== reusableUser?.id);
+
+            if (conflictingDraft) {
+                await client.query('ROLLBACK');
+                return res.status(409).json({ message: 'Ce téléphone ou email est déjà associé à une inscription non vérifiée.' });
             }
 
             // On hache le mot de passe avant de le stocker (jamais en clair !)
             const passwordHash = await bcrypt.hash(password, 10);
 
-            const result = existingUser.rows.length > 0
+            const result = reusableUser
                 ? await client.query(
                     `UPDATE users
                      SET full_name = $1,
-                         cin = $2,
-                         password_hash = $3
-                     WHERE phone_number = $4
+                         email = $2,
+                         cin = $3,
+                         password_hash = $4
+                     WHERE phone_number = $5
                        AND is_verified = FALSE
-                     RETURNING id, full_name, phone_number, is_verified`,
-                    [fullName.trim(), cin || null, passwordHash, normalizedPhoneNumber],
+                     RETURNING id, full_name, email, phone_number, is_verified`,
+                    [fullName.trim(), normalizedEmail, cin || null, passwordHash, normalizedPhoneNumber],
                 )
                 : await client.query(
-                    `INSERT INTO users (full_name, phone_number, cin, password_hash)
-                     VALUES ($1, $2, $3, $4)
-                     RETURNING id, full_name, phone_number, is_verified`,
-                    [fullName.trim(), normalizedPhoneNumber, cin || null, passwordHash],
+                    `INSERT INTO users (full_name, email, phone_number, cin, password_hash)
+                     VALUES ($1, $2, $3, $4, $5)
+                     RETURNING id, full_name, email, phone_number, is_verified`,
+                    [fullName.trim(), normalizedEmail, normalizedPhoneNumber, cin || null, passwordHash],
                 );
 
             const newUser = result.rows[0];
 
             // --- Génération et envoi du code OTP ---
-            // Si Twilio échoue, le catch effectue ROLLBACK.
-            const otp = await generateAndSendOtp(normalizedPhoneNumber, client);
+            // Si l'envoi échoue, le catch effectue ROLLBACK.
+            const otp = await generateAndSendOtp(
+                { phone: normalizedPhoneNumber, email: normalizedEmail },
+                client,
+            );
             await client.query('COMMIT');
 
             // On répond au client uniquement après le COMMIT.
@@ -189,7 +226,7 @@ async function login(req, res) {
         // que l'app Flutter va conserver et renvoyer à chaque requête pour
         // prouver qui elle est, sans avoir à renvoyer le mot de passe.
         const token = jwt.sign(
-            { id: user.id, phoneNumber: user.phone_number, role: user.role },
+            { id: user.id, phoneNumber: user.phone_number, email: user.email, role: user.role },
             JWT_SECRET,
             { expiresIn: '7d' } // le token reste valide 7 jours
         );
@@ -200,8 +237,10 @@ async function login(req, res) {
             user: {
                 id: user.id,
                 fullName: user.full_name,
+                email: user.email,
                 phoneNumber: user.phone_number,
                 role: user.role,
+                walletBalance: user.wallet_balance,
             },
         });
     } catch (error) {
@@ -230,7 +269,7 @@ async function resendOtp(req, res) {
         client = await pool.connect();
         await client.query('BEGIN');
 
-        const userResult = await client.query('SELECT id, is_verified FROM users WHERE phone_number = $1', [normalizedPhoneNumber]);
+        const userResult = await client.query('SELECT id, email, is_verified FROM users WHERE phone_number = $1', [normalizedPhoneNumber]);
 
         if (userResult.rows.length === 0) {
             await client.query('ROLLBACK');
@@ -242,7 +281,10 @@ async function resendOtp(req, res) {
             return res.status(409).json({ message: 'Ce compte est déjà vérifié.' });
         }
 
-        const otp = await generateAndSendOtp(normalizedPhoneNumber, client);
+        const otp = await generateAndSendOtp(
+            { phone: normalizedPhoneNumber, email: userResult.rows[0].email },
+            client,
+        );
         await client.query('COMMIT');
 
         return res.status(200).json({ message: 'Un nouveau code OTP a été envoyé.', otpDelivery: { provider: otp.deliveryMode } });
@@ -267,7 +309,7 @@ async function resendOtp(req, res) {
 async function getMe(req, res) {
     try {
         const result = await pool.query(
-            `SELECT id, full_name, phone_number, cin, is_verified, role, is_suspended, created_at
+            `SELECT id, full_name, email, phone_number, cin, is_verified, role, is_suspended, wallet_balance, created_at
              FROM users
              WHERE id = $1`,
             [req.user.id]
@@ -281,11 +323,13 @@ async function getMe(req, res) {
         res.status(200).json({
             id: user.id,
             fullName: user.full_name,
+            email: user.email,
             phoneNumber: user.phone_number,
             cin: user.cin,
             isVerified: user.is_verified,
             role: user.role,
             isSuspended: user.is_suspended,
+            walletBalance: user.wallet_balance,
             createdAt: user.created_at,
         });
     } catch (error) {

@@ -64,6 +64,7 @@ class ApiClient {
   Future<String?> register({
     required String fullName,
     required String phoneNumber,
+    required String email,
     String? cin,
     required String password,
   }) async {
@@ -73,6 +74,7 @@ class ApiClient {
       body: jsonEncode({
         'fullName': fullName,
         'phoneNumber': phoneNumber,
+        'email': email,
         if (cin != null && cin.isNotEmpty) 'cin': cin,
         'password': password,
       }),
@@ -192,6 +194,57 @@ class ApiClient {
     return Vehicle.fromJson(Map<String, dynamic>.from(_decodeBody(response) as Map));
   }
 
+  Future<Vehicle> reserveVehicle(String token, String id) async {
+    final response = await http.post(
+      _uri('/vehicles/${Uri.encodeComponent(id)}/reserve'),
+      headers: _jsonHeaders(token: token),
+    ).timeout(_timeout);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwApiError(response, 'Unable to reserve vehicle');
+    }
+    final body = _decodeBody(response) as Map<String, dynamic>;
+    final vehicleJson = body['vehicle'] is Map
+        ? Map<String, dynamic>.from(body['vehicle'] as Map)
+        : body;
+    return Vehicle.fromJson(vehicleJson);
+  }
+
+  Future<WalletInfo> fetchWallet(String token) async {
+    final response = await http.get(
+      _uri('/wallet'),
+      headers: _jsonHeaders(token: token),
+    ).timeout(_timeout);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwApiError(response, 'Unable to load wallet');
+    }
+    return WalletInfo.fromJson(Map<String, dynamic>.from(_decodeBody(response) as Map));
+  }
+
+  Future<WalletInfo> topUpWallet({
+    required String token,
+    required double amount,
+    required String method,
+  }) async {
+    final response = await http.post(
+      _uri('/wallet/top-up'),
+      headers: _jsonHeaders(token: token),
+      body: jsonEncode({
+        'amount': amount,
+        'method': method,
+      }),
+    ).timeout(_timeout);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwApiError(response, 'Unable to top up wallet');
+    }
+    final body = Map<String, dynamic>.from(_decodeBody(response) as Map);
+    return WalletInfo(
+      balance: double.tryParse('${body['walletBalance']}') ?? 0,
+      transactions: body['transaction'] is Map
+          ? [WalletTransaction.fromJson(Map<String, dynamic>.from(body['transaction'] as Map))]
+          : const [],
+    );
+  }
+
   Future<Rental?> fetchActiveRental(String token) async {
     final response = await http.get(
       _uri('/rentals/active'),
@@ -242,7 +295,7 @@ class ApiClient {
     return Rental.fromJson(rentalJson);
   }
 
-  Future<Rental> endRental({
+  Future<({Rental rental, double? walletBalance})> endRental({
     required String token,
     required String rentalId,
     double? latitude,
@@ -260,6 +313,9 @@ class ApiClient {
       _throwApiError(response, 'Unable to end rental');
     }
     final body = _decodeBody(response) as Map<String, dynamic>;
-    return Rental.fromJson(Map<String, dynamic>.from(body['rental'] as Map));
+    return (
+      rental: Rental.fromJson(Map<String, dynamic>.from(body['rental'] as Map)),
+      walletBalance: double.tryParse('${body['walletBalance'] ?? ''}'),
+    );
   }
 }

@@ -4,6 +4,7 @@ import '../app.dart';
 import '../models.dart';
 import '../ui.dart';
 import 'shell_page.dart';
+import 'wallet_page.dart';
 
 class ReturnStation {
   const ReturnStation({
@@ -155,8 +156,14 @@ class PaymentPage extends StatefulWidget {
 }
 
 class _PaymentPageState extends State<PaymentPage> {
-  String _method = 'Carte bancaire';
   bool _busy = false;
+  double _walletBalance = 0;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _walletBalance = AppScope.of(context).session.user?.walletBalance ?? 0;
+  }
 
   Duration get _elapsed {
     final start = widget.rental.startTime;
@@ -179,20 +186,29 @@ class _PaymentPageState extends State<PaymentPage> {
     setState(() => _busy = true);
     try {
       if (token == null) throw ApiException('Login required.');
-      final closedRental = await scope.api.endRental(
+      if (_walletBalance < _total) {
+        throw ApiException(
+          'Solde wallet insuffisant. Rechargez votre wallet pour terminer la location.',
+          statusCode: 402,
+        );
+      }
+      final closed = await scope.api.endRental(
         token: token,
         rentalId: widget.rental.id,
         latitude: widget.station.latitude,
         longitude: widget.station.longitude,
       );
+      if (closed.walletBalance != null) {
+        scope.session.updateWalletBalance(closed.walletBalance!);
+      }
       if (!mounted) return;
       navigator.pushReplacement(
         MaterialPageRoute(
           builder: (_) => ReceiptPage(
-            rental: closedRental,
+            rental: closed.rental,
             station: widget.station,
-            method: _method,
-            total: _total,
+            method: 'Wallet RentGo',
+            total: closed.rental.totalPrice ?? _total,
             elapsed: _elapsed,
           ),
         ),
@@ -200,6 +216,15 @@ class _PaymentPageState extends State<PaymentPage> {
     } on ApiException catch (e) {
       if (!mounted) return;
       messenger.showSnackBar(SnackBar(content: Text(e.message)));
+      if (e.statusCode == 402) {
+        await navigator.push(
+          MaterialPageRoute(builder: (_) => const WalletPage()),
+        );
+        if (!mounted) return;
+        setState(() {
+          _walletBalance = AppScope.of(context).session.user?.walletBalance ?? _walletBalance;
+        });
+      }
     } catch (e) {
       if (!mounted) return;
       messenger.showSnackBar(
@@ -257,54 +282,59 @@ class _PaymentPageState extends State<PaymentPage> {
             ),
             const SizedBox(height: 22),
             Text(
-              'MOYEN DE PAIEMENT',
+              'PAIEMENT',
               style: Theme.of(context).textTheme.labelLarge?.copyWith(
                 color: kRentGoText.withValues(alpha: 0.62),
               ),
             ),
             const SizedBox(height: 12),
             _PaymentMethod(
-              label: 'Carte bancaire',
-              subtitle: '•••• 4291',
-              icon: Icons.credit_card_rounded,
-              selected: _method == 'Carte bancaire',
-              onTap: () => setState(() => _method = 'Carte bancaire'),
-            ),
-            _PaymentMethod(
-              label: 'D17',
-              subtitle: 'Application mobile',
-              icon: Icons.phone_iphone_rounded,
-              selected: _method == 'D17',
-              onTap: () => setState(() => _method = 'D17'),
-            ),
-            _PaymentMethod(
-              label: 'Sobflous',
-              subtitle: 'Portefeuille electronique',
+              label: 'Wallet RentGo',
+              subtitle: 'Solde: ${formatMoney(_walletBalance)}',
               icon: Icons.account_balance_wallet_rounded,
-              selected: _method == 'Sobflous',
-              onTap: () => setState(() => _method = 'Sobflous'),
+              selected: true,
+              onTap: () {},
             ),
-            _PaymentMethod(
-              label: 'Especes en station',
-              subtitle: "Paiement a l'agent",
-              icon: Icons.payments_rounded,
-              selected: _method == 'Especes en station',
-              onTap: () => setState(() => _method = 'Especes en station'),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              onPressed: () async {
+                await Navigator.of(context).push(
+                  MaterialPageRoute(builder: (_) => const WalletPage()),
+                );
+                if (!mounted) return;
+                setState(() {
+                  _walletBalance =
+                      AppScope.of(context).session.user?.walletBalance ?? _walletBalance;
+                });
+              },
+              icon: const Icon(Icons.add_card_rounded),
+              label: const Text('Recharger via carte, D17 ou Sobflous'),
             ),
             const SizedBox(height: 16),
             Container(
               padding: const EdgeInsets.all(16),
               decoration: BoxDecoration(
-                color: const Color(0xFFFFF0CF),
+                color: _walletBalance < _total
+                    ? const Color(0xFFFFF0CF)
+                    : const Color(0xFFD9F5E9),
                 borderRadius: BorderRadius.circular(24),
               ),
-              child: const Row(
+              child: Row(
                 children: [
-                  Icon(Icons.warning_amber_rounded, color: Color(0xFFFF982F)),
-                  SizedBox(width: 10),
+                  Icon(
+                    _walletBalance < _total
+                        ? Icons.warning_amber_rounded
+                        : Icons.check_circle_outline_rounded,
+                    color: _walletBalance < _total
+                        ? const Color(0xFFFF982F)
+                        : const Color(0xFF17A866),
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      "Mode demonstration - aucun paiement reel n'est effectue.",
+                      _walletBalance < _total
+                          ? 'Solde insuffisant. Rechargez le wallet pour payer ce trajet.'
+                          : 'Le trajet sera debite uniquement depuis votre wallet.',
                     ),
                   ),
                 ],
@@ -312,12 +342,29 @@ class _PaymentPageState extends State<PaymentPage> {
             ),
             const SizedBox(height: 28),
             AppButton(
-              label:
-                  'Payer ${_total.toStringAsFixed(3).replaceAll('.', ',')} TND',
+              label: _walletBalance < _total
+                  ? 'Recharger le wallet'
+                  : 'Payer ${formatMoney(_total)}',
               icon: Icons.lock_rounded,
               expanded: true,
               isBusy: _busy,
-              onPressed: _busy ? null : _pay,
+              onPressed: _busy
+                  ? null
+                  : (_walletBalance < _total
+                      ? () async {
+                          await Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => const WalletPage()),
+                          );
+                          if (!mounted) return;
+                          setState(() {
+                            _walletBalance = AppScope.of(context)
+                                    .session
+                                    .user
+                                    ?.walletBalance ??
+                                _walletBalance;
+                          });
+                        }
+                      : _pay),
             ),
           ],
         ),
@@ -411,9 +458,7 @@ class ReceiptPage extends StatelessWidget {
                   const Divider(height: 26),
                   _ReceiptRow(
                     label: 'Mode de paiement',
-                    value: method == 'Carte bancaire'
-                        ? 'Carte bancaire •••• 4291'
-                        : method,
+                    value: method,
                   ),
                   const Divider(height: 26),
                   _ReceiptRow(

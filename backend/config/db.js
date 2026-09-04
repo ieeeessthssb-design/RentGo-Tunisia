@@ -19,6 +19,8 @@ const DEFAULT_SEED_VEHICLES = [
         latitude: 35.82539,
         longitude: 10.63699,
         price_per_minute: 0.15,
+        booked_by_user_id: null,
+        booked_at: null,
         created_at: new Date(),
     },
     {
@@ -161,6 +163,7 @@ class MockDatabase {
             vehicles: clone(DEFAULT_SEED_VEHICLES),
             rentals: [],
             payments: [],
+            wallet_transactions: [],
             issue_reports: [],
         };
     }
@@ -206,39 +209,44 @@ class MockDatabase {
             return { rows };
         }
 
-        if (q === 'select id, is_verified from users where phone_number = $1 for update') {
+        if (q === 'select id, is_verified, phone_number, email from users where phone_number = $1 or email = $2 for update') {
+            const [phoneNumber, email] = params;
+            const rows = this.state.users
+                .filter((user) => user.phone_number === phoneNumber || user.email === email)
+                .map((user) => ({
+                    id: user.id,
+                    is_verified: user.is_verified,
+                    phone_number: user.phone_number,
+                    email: user.email,
+                }));
+            return { rows };
+        }
+
+        if (q === 'select id, email, is_verified from users where phone_number = $1') {
             const [phoneNumber] = params;
             const rows = this.state.users
                 .filter((user) => user.phone_number === phoneNumber)
                 .map((user) => ({
                     id: user.id,
+                    email: user.email,
                     is_verified: user.is_verified,
                 }));
             return { rows };
         }
 
-        if (q === 'select id, is_verified from users where phone_number = $1') {
-            const [phoneNumber] = params;
-            const rows = this.state.users
-                .filter((user) => user.phone_number === phoneNumber)
-                .map((user) => ({
-                    id: user.id,
-                    is_verified: user.is_verified,
-                }));
-            return { rows };
-        }
-
-        if (q.startsWith('insert into users (full_name, phone_number, cin, password_hash)')) {
-            const [fullName, phoneNumber, cin, passwordHash] = params;
+        if (q.startsWith('insert into users (full_name, email, phone_number, cin, password_hash)')) {
+            const [fullName, email, phoneNumber, cin, passwordHash] = params;
             const user = {
                 id: randomUUID(),
                 full_name: fullName,
+                email,
                 phone_number: phoneNumber,
                 cin: cin ?? null,
                 password_hash: passwordHash,
                 is_verified: false,
                 role: 'user',
                 is_suspended: false,
+                wallet_balance: 0,
                 created_at: new Date(),
             };
             this.state.users.push(user);
@@ -247,6 +255,7 @@ class MockDatabase {
                     {
                         id: user.id,
                         full_name: user.full_name,
+                        email: user.email,
                         phone_number: user.phone_number,
                         is_verified: user.is_verified,
                     },
@@ -254,13 +263,14 @@ class MockDatabase {
             };
         }
 
-        if (q.startsWith('update users set full_name = $1, cin = $2, password_hash = $3')) {
-            const [fullName, cin, passwordHash, phoneNumber] = params;
+        if (q.startsWith('update users set full_name = $1, email = $2, cin = $3, password_hash = $4')) {
+            const [fullName, email, cin, passwordHash, phoneNumber] = params;
             const user = this.state.users.find((item) => item.phone_number === phoneNumber && !item.is_verified);
             if (!user) {
                 return { rows: [] };
             }
             user.full_name = fullName;
+            user.email = email;
             user.cin = cin ?? null;
             user.password_hash = passwordHash;
             return {
@@ -268,6 +278,7 @@ class MockDatabase {
                     {
                         id: user.id,
                         full_name: user.full_name,
+                        email: user.email,
                         phone_number: user.phone_number,
                         is_verified: user.is_verified,
                     },
@@ -275,14 +286,15 @@ class MockDatabase {
             };
         }
 
-        if (q.startsWith('insert into otp_codes (phone_number, otp_hash, expires_at, attempts, code)')) {
-            const [phoneNumber, otpHash, expiresAt] = params;
+        if (q.startsWith('insert into otp_codes (phone_number, email, otp_hash, expires_at, attempts, code)')) {
+            const [phoneNumber, email, otpHash, expiresAt] = params;
             const existing = this.state.otp_codes.find((otp) => otp.phone_number === phoneNumber);
             const otp = existing || {
                 id: randomUUID(),
                 phone_number: phoneNumber,
                 created_at: new Date(),
             };
+            otp.email = email;
             otp.otp_hash = otpHash;
             otp.expires_at = new Date(expiresAt);
             otp.attempts = 0;
@@ -363,15 +375,16 @@ class MockDatabase {
             return { rows };
         }
 
-        if (q === 'select id, full_name, phone_number, cin, is_verified, role, is_suspended, created_at from users where id = $1') {
+        if (q === 'select id, full_name, email, phone_number, cin, is_verified, role, is_suspended, wallet_balance, created_at from users where id = $1') {
             const [id] = params;
             const user = this.state.users.find((item) => item.id === id);
             return { rows: user ? [clone(user)] : [] };
         }
 
-        if (q === "select id, type, qr_code, status, battery_level, latitude, longitude, price_per_minute from vehicles where status = 'available' order by created_at desc") {
+        if (q === 'select id, type, qr_code, status, battery_level, latitude, longitude, price_per_minute, booked_by_user_id from vehicles where status != $1 order by created_at desc') {
+            const [hiddenStatus] = params;
             const rows = this.state.vehicles
-                .filter((vehicle) => vehicle.status === 'available')
+                .filter((vehicle) => vehicle.status !== hiddenStatus)
                 .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
                 .map((vehicle) =>
                     rowPick(vehicle, [
@@ -383,9 +396,22 @@ class MockDatabase {
                         'latitude',
                         'longitude',
                         'price_per_minute',
+                        'booked_by_user_id',
                     ]),
                 );
             return { rows };
+        }
+
+        if (q === 'select wallet_balance from users where id = $1 for update') {
+            const [id] = params;
+            const user = this.state.users.find((item) => item.id === id);
+            return { rows: user ? [{ wallet_balance: user.wallet_balance ?? 0 }] : [] };
+        }
+
+        if (q === 'select id, wallet_balance from users where id = $1') {
+            const [id] = params;
+            const user = this.state.users.find((item) => item.id === id);
+            return { rows: user ? [{ id: user.id, wallet_balance: user.wallet_balance ?? 0 }] : [] };
         }
 
         if (q === 'select * from vehicles where id = $1') {
@@ -433,13 +459,38 @@ class MockDatabase {
             return { rows: [clone(rental)] };
         }
 
+        if (q === 'update vehicles set status = $1, booked_by_user_id = null, booked_at = null where id = $2') {
+            const [status, id] = params;
+            const vehicle = this.state.vehicles.find((item) => item.id === id);
+            if (vehicle) {
+                vehicle.status = status;
+                vehicle.booked_by_user_id = null;
+                vehicle.booked_at = null;
+            }
+            return { rows: [] };
+        }
+
         if (q === 'update vehicles set status = $1 where id = $2') {
             const [status, id] = params;
             const vehicle = this.state.vehicles.find((item) => item.id === id);
             if (vehicle) {
                 vehicle.status = status;
+                if (status === 'in_use') {
+                    vehicle.booked_by_user_id = null;
+                    vehicle.booked_at = null;
+                }
             }
             return { rows: [] };
+        }
+
+        if (q === "update vehicles set status = 'booked', booked_by_user_id = $1, booked_at = $2 where id = $3 returning *") {
+            const [userId, bookedAt, id] = params;
+            const vehicle = this.state.vehicles.find((item) => item.id === id);
+            if (!vehicle) return { rows: [] };
+            vehicle.status = 'booked';
+            vehicle.booked_by_user_id = userId;
+            vehicle.booked_at = bookedAt;
+            return { rows: [clone(vehicle)] };
         }
 
         if (q === 'select * from rentals where id = $1 and status = $2') {
@@ -469,15 +520,27 @@ class MockDatabase {
             return { rows: [clone(rental)] };
         }
 
-        if (q.startsWith("update vehicles set status = 'available', latitude = $1, longitude = $2 where id = $3")) {
+        if (q.startsWith("update vehicles set status = 'available', latitude = $1, longitude = $2, booked_by_user_id = null, booked_at = null where id = $3")) {
             const [latitude, longitude, id] = params;
             const vehicle = this.state.vehicles.find((item) => item.id === id);
             if (vehicle) {
                 vehicle.status = 'available';
                 vehicle.latitude = latitude;
                 vehicle.longitude = longitude;
+                vehicle.booked_by_user_id = null;
+                vehicle.booked_at = null;
             }
             return { rows: [] };
+        }
+
+        if (q.startsWith('select id, amount, direction, method, status, reference, rental_id, created_at from wallet_transactions')) {
+            const [userId] = params;
+            const rows = (this.state.wallet_transactions || [])
+                .filter((item) => item.user_id === userId)
+                .sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
+                .slice(0, 30)
+                .map((item) => clone(item));
+            return { rows };
         }
 
         if (q.startsWith("insert into payments (rental_id, user_id, amount, method, status)")) {
@@ -487,12 +550,52 @@ class MockDatabase {
                 rental_id: rentalId,
                 user_id: userId,
                 amount,
-                method: 'simulated',
+                method: 'wallet',
                 status: 'success',
                 created_at: new Date(),
             };
             this.state.payments.push(payment);
             return { rows: [clone(payment)] };
+        }
+
+        if (q === 'update users set wallet_balance = wallet_balance - $1 where id = $2 returning wallet_balance') {
+            const [amount, userId] = params;
+            const user = this.state.users.find((item) => item.id === userId);
+            if (!user) return { rows: [] };
+            user.wallet_balance = Number(((user.wallet_balance ?? 0) - Number(amount)).toFixed(3));
+            return { rows: [{ wallet_balance: user.wallet_balance }] };
+        }
+
+        if (q === 'update users set wallet_balance = wallet_balance + $1 where id = $2 returning wallet_balance') {
+            const [amount, userId] = params;
+            const user = this.state.users.find((item) => item.id === userId);
+            if (!user) return { rows: [] };
+            user.wallet_balance = Number(((user.wallet_balance ?? 0) + Number(amount)).toFixed(3));
+            return { rows: [{ wallet_balance: user.wallet_balance }] };
+        }
+
+        if (q.startsWith('insert into wallet_transactions')) {
+            const isDebit = q.includes("'debit'");
+            const userId = params[0];
+            const amount = params[1];
+            const direction = isDebit ? 'debit' : 'credit';
+            const method = isDebit ? 'wallet' : params[2];
+            const reference = isDebit ? params[2] : params[3];
+            const rentalId = isDebit ? params[3] : null;
+            const transaction = {
+                id: randomUUID(),
+                user_id: userId,
+                amount,
+                direction,
+                method,
+                status: 'success',
+                reference,
+                rental_id: rentalId,
+                created_at: new Date(),
+            };
+            this.state.wallet_transactions = this.state.wallet_transactions || [];
+            this.state.wallet_transactions.push(transaction);
+            return { rows: [clone(transaction)] };
         }
 
         if (q.startsWith('select r.*, v.type as vehicle_type, v.battery_level')) {
@@ -552,6 +655,7 @@ async function ensureOtpSchema(client) {
     await client.query(`
         CREATE TABLE IF NOT EXISTS otp_codes (
             phone_number VARCHAR(20) PRIMARY KEY,
+            email VARCHAR(255),
             otp_hash TEXT NOT NULL,
             expires_at TIMESTAMPTZ NOT NULL,
             attempts INTEGER NOT NULL DEFAULT 0,
@@ -561,6 +665,7 @@ async function ensureOtpSchema(client) {
     `);
 
     // Upgrade the original MVP table without requiring a manual migration.
+    await client.query('ALTER TABLE otp_codes ADD COLUMN IF NOT EXISTS email VARCHAR(255)');
     await client.query('ALTER TABLE otp_codes ADD COLUMN IF NOT EXISTS otp_hash TEXT');
     await client.query('ALTER TABLE otp_codes ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0');
     await client.query('ALTER TABLE otp_codes ADD COLUMN IF NOT EXISTS code TEXT');
@@ -569,6 +674,42 @@ async function ensureOtpSchema(client) {
     await client.query('DELETE FROM otp_codes WHERE otp_hash IS NULL');
     await client.query('ALTER TABLE otp_codes ALTER COLUMN otp_hash SET NOT NULL');
     await client.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_otp_codes_phone_number ON otp_codes(phone_number)');
+}
+
+async function ensureUserSchema(client) {
+    await client.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS email VARCHAR(255)');
+    await client.query('ALTER TABLE users ADD COLUMN IF NOT EXISTS wallet_balance DECIMAL(10, 3) NOT NULL DEFAULT 0');
+    await client.query('UPDATE users SET email = CONCAT(REPLACE(phone_number, \'+\', \'\'), \'@placeholder.local\') WHERE email IS NULL');
+    await client.query('ALTER TABLE users ALTER COLUMN email SET NOT NULL');
+    await client.query('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email ON users(email)');
+}
+
+async function ensureVehicleSchema(client) {
+    await client.query('ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS booked_by_user_id UUID REFERENCES users(id) ON DELETE SET NULL');
+    await client.query('ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS booked_at TIMESTAMP');
+    await client.query('ALTER TABLE vehicles DROP CONSTRAINT IF EXISTS vehicles_status_check');
+    await client.query(`
+        ALTER TABLE vehicles
+        ADD CONSTRAINT vehicles_status_check
+        CHECK (status IN ('available', 'booked', 'in_use', 'maintenance', 'offline'))
+    `);
+}
+
+async function ensureWalletSchema(client) {
+    await client.query(`
+        CREATE TABLE IF NOT EXISTS wallet_transactions (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            amount DECIMAL(10, 3) NOT NULL,
+            direction VARCHAR(10) NOT NULL CHECK (direction IN ('credit', 'debit')),
+            method VARCHAR(30) NOT NULL CHECK (method IN ('card', 'd17', 'sobflous', 'wallet')),
+            status VARCHAR(20) NOT NULL DEFAULT 'success' CHECK (status IN ('pending', 'success', 'failed')),
+            reference VARCHAR(120),
+            rental_id UUID REFERENCES rentals(id) ON DELETE SET NULL,
+            created_at TIMESTAMP DEFAULT NOW()
+        )
+    `);
+    await client.query('CREATE INDEX IF NOT EXISTS idx_wallet_transactions_user ON wallet_transactions(user_id)');
 }
 
 const mockDatabase = new MockDatabase();
@@ -593,7 +734,10 @@ const ready = usingMockDatabase
     : realPool
         .connect()
         .then((client) => {
-            return ensureOtpSchema(client)
+            return ensureUserSchema(client)
+                .then(() => ensureOtpSchema(client))
+                .then(() => ensureVehicleSchema(client))
+                .then(() => ensureWalletSchema(client))
                 .then(() => {
                     console.log('✅ Connecté à la base de données PostgreSQL');
                     client.release();

@@ -45,6 +45,21 @@ async function startRental(req, res) {
             });
         }
 
+        const wallet = await client.query(
+            'SELECT wallet_balance FROM users WHERE id = $1 FOR UPDATE',
+            [userId]
+        );
+
+        if (wallet.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ message: 'Utilisateur introuvable.' });
+        }
+
+        if (Number(wallet.rows[0].wallet_balance) <= 0) {
+            await client.query('ROLLBACK');
+            return res.status(402).json({ message: 'Rechargez votre wallet avant de demarrer une location.' });
+        }
+
         // 1. On vérifie que le véhicule est bien disponible
         const vehicleResult = await client.query(
             'SELECT * FROM vehicles WHERE id = $1 FOR UPDATE',
@@ -61,7 +76,7 @@ async function startRental(req, res) {
 
         const vehicle = vehicleResult.rows[0];
 
-        if (vehicle.status !== 'available') {
+        if (vehicle.status !== 'available' && !(vehicle.status === 'booked' && vehicle.booked_by_user_id === userId)) {
             await client.query('ROLLBACK');
             return res.status(409).json({ message: 'Ce véhicule n\'est plus disponible.' });
         }
@@ -74,9 +89,13 @@ async function startRental(req, res) {
             [userId, vehicleId, latitude || vehicle.latitude, longitude || vehicle.longitude]
         );
 
-        // 3. On passe le véhicule en "in_use" pour qu'il n'apparaisse plus
-        //    disponible pour les autres utilisateurs
-        await client.query('UPDATE vehicles SET status = $1 WHERE id = $2', ['in_use', vehicleId]);
+        // 3. On passe le véhicule en "in_use" pour qu'il apparaisse comme booked/occupé
+        await client.query(
+            `UPDATE vehicles
+             SET status = $1, booked_by_user_id = NULL, booked_at = NULL
+             WHERE id = $2`,
+            ['in_use', vehicleId]
+        );
 
         await client.query('COMMIT'); // valide définitivement la transaction
 
@@ -147,6 +166,25 @@ async function endRental(req, res) {
 
         const totalPrice = parseFloat((durationMinutes * pricePerMinute).toFixed(3));
 
+        const wallet = await client.query(
+            'SELECT wallet_balance FROM users WHERE id = $1 FOR UPDATE',
+            [rental.user_id]
+        );
+
+        if (wallet.rows.length === 0) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ message: 'Utilisateur introuvable.' });
+        }
+
+        if (Number(wallet.rows[0].wallet_balance) < totalPrice) {
+            await client.query('ROLLBACK');
+            return res.status(402).json({
+                message: 'Solde wallet insuffisant. Rechargez votre wallet pour terminer la location.',
+                requiredAmount: totalPrice,
+                walletBalance: wallet.rows[0].wallet_balance,
+            });
+        }
+
         // 1. On met à jour la location avec les infos finales
         const updatedRental = await client.query(
             `UPDATE rentals
@@ -159,15 +197,28 @@ async function endRental(req, res) {
 
         // 2. On libère le véhicule (redevient disponible)
         await client.query(
-            `UPDATE vehicles SET status = 'available', latitude = $1, longitude = $2 WHERE id = $3`,
+            `UPDATE vehicles
+             SET status = 'available', latitude = $1, longitude = $2, booked_by_user_id = NULL, booked_at = NULL
+             WHERE id = $3`,
             [latitude || rental.start_latitude, longitude || rental.start_longitude, rental.vehicle_id]
         );
 
-        // 3. On simule le paiement (le cahier des charges demande un
-        //    "paiement simulé" pour le MVP — pas de vraie transaction bancaire)
+        const updatedWallet = await client.query(
+            'UPDATE users SET wallet_balance = wallet_balance - $1 WHERE id = $2 RETURNING wallet_balance',
+            [totalPrice, rental.user_id]
+        );
+
+        await client.query(
+            `INSERT INTO wallet_transactions (user_id, amount, direction, method, status, reference, rental_id)
+             VALUES ($1, $2, 'debit', 'wallet', 'success', $3, $4)
+             RETURNING *`,
+            [rental.user_id, totalPrice, `RIDE-${id}`, id]
+        );
+
+        // 3. Paiement obligatoire depuis le wallet RentGo.
         const payment = await client.query(
             `INSERT INTO payments (rental_id, user_id, amount, method, status)
-             VALUES ($1, $2, $3, 'simulated', 'success')
+             VALUES ($1, $2, $3, 'wallet', 'success')
              RETURNING *`,
             [id, rental.user_id, totalPrice]
         );
@@ -175,9 +226,10 @@ async function endRental(req, res) {
         await client.query('COMMIT');
 
         res.status(200).json({
-            message: 'Location terminée. Paiement simulé effectué.',
+            message: 'Location terminée. Paiement wallet effectué.',
             rental: updatedRental.rows[0],
             payment: payment.rows[0],
+            walletBalance: updatedWallet.rows[0].wallet_balance,
         });
     } catch (error) {
         await client.query('ROLLBACK');

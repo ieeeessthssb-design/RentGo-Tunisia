@@ -15,6 +15,7 @@ class RegisterPage extends StatefulWidget {
 class _RegisterPageState extends State<RegisterPage> {
   final TextEditingController _nameController = TextEditingController();
   final TextEditingController _phoneController = TextEditingController();
+  final TextEditingController _emailController = TextEditingController();
   final TextEditingController _cinController = TextEditingController();
   final TextEditingController _passwordController = TextEditingController();
   final TextEditingController _confirmController = TextEditingController();
@@ -26,6 +27,7 @@ class _RegisterPageState extends State<RegisterPage> {
   void dispose() {
     _nameController.dispose();
     _phoneController.dispose();
+    _emailController.dispose();
     _cinController.dispose();
     _passwordController.dispose();
     _confirmController.dispose();
@@ -35,13 +37,14 @@ class _RegisterPageState extends State<RegisterPage> {
   Future<void> _register() async {
     final name = _nameController.text.trim();
     final phone = _phoneController.text.trim();
+    final email = _emailController.text.trim();
     final cin = _cinController.text.trim();
     final password = _passwordController.text;
     final confirm = _confirmController.text;
 
-    if (name.isEmpty || phone.isEmpty || password.isEmpty) {
+    if (name.isEmpty || phone.isEmpty || email.isEmpty || password.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Name, phone number and password are required.')),
+        const SnackBar(content: Text('Name, phone number, email and password are required.')),
       );
       return;
     }
@@ -58,6 +61,7 @@ class _RegisterPageState extends State<RegisterPage> {
       final otpProvider = await AppScope.of(context).api.register(
         fullName: name,
         phoneNumber: phone,
+        email: email,
         cin: cin.isEmpty ? null : cin,
         password: password,
       );
@@ -115,6 +119,14 @@ class _RegisterPageState extends State<RegisterPage> {
                       hint: '+216 12 345 678',
                       keyboardType: TextInputType.phone,
                       prefixIcon: Icons.phone_rounded,
+                    ),
+                    const SizedBox(height: 16),
+                    AppTextField(
+                      controller: _emailController,
+                      label: 'Email',
+                      hint: 'you@email.com',
+                      keyboardType: TextInputType.emailAddress,
+                      prefixIcon: Icons.email_rounded,
                     ),
                     const SizedBox(height: 16),
                     AppTextField(

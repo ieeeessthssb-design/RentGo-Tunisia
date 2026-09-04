@@ -1,12 +1,12 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../app.dart';
 import '../models.dart';
 import '../ui.dart';
+import '../widgets/google_map_view.dart';
 import 'rental_checkout_pages.dart';
 
 class ActiveRentalPage extends StatefulWidget {
@@ -178,65 +178,44 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
                   borderRadius: BorderRadius.circular(28),
                   child: SizedBox(
                     height: 280,
-                    child: FlutterMap(
-                      options: MapOptions(
-                        initialCenter: routeMid,
-                        initialZoom: 14.3,
-                        interactionOptions: const InteractionOptions(
-                          flags:
-                              InteractiveFlag.drag |
-                              InteractiveFlag.pinchZoom |
-                              InteractiveFlag.doubleTapZoom,
-                        ),
+                    child: RentGoGoogleMap(
+                      initialCamera: CameraPosition(
+                        target: routeMid,
+                        zoom: 14.3,
                       ),
-                      children: [
-                        TileLayer(
-                          urlTemplate:
-                              'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                          userAgentPackageName: 'com.rentgo.tunisia',
+                      polylines: {
+                        Polyline(
+                          polylineId: const PolylineId('ride-route'),
+                          points: [routeStart, routeMid, routeEnd],
+                          color: const Color(0xFFFF982F),
+                          width: 5,
                         ),
-                        PolylineLayer(
-                          polylines: [
-                            Polyline(
-                              points: [routeStart, routeMid, routeEnd],
-                              color: const Color(0xFFFF982F),
-                              strokeWidth: 5,
-                            ),
-                          ],
+                      },
+                      markers: {
+                        Marker(
+                          markerId: const MarkerId('ride-start'),
+                          position: routeStart,
+                          infoWindow: const InfoWindow(title: 'Depart'),
+                          icon: BitmapDescriptor.defaultMarkerWithHue(
+                            BitmapDescriptor.hueCyan,
+                          ),
                         ),
-                        MarkerLayer(
-                          markers: [
-                            Marker(
-                              point: routeStart,
-                              width: 42,
-                              height: 42,
-                              child: const _RideMapDot(
-                                icon: Icons.pedal_bike_rounded,
-                                filled: true,
-                              ),
-                            ),
-                            Marker(
-                              point: routeMid,
-                              width: 24,
-                              height: 24,
-                              child: const DecoratedBox(
-                                decoration: BoxDecoration(
-                                  color: Color(0xFF3B82F6),
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                            ),
-                            Marker(
-                              point: routeEnd,
-                              width: 42,
-                              height: 42,
-                              child: const _RideMapDot(
-                                icon: Icons.bolt_rounded,
-                              ),
-                            ),
-                          ],
+                        Marker(
+                          markerId: const MarkerId('ride-mid'),
+                          position: routeMid,
+                          icon: BitmapDescriptor.defaultMarkerWithHue(
+                            BitmapDescriptor.hueAzure,
+                          ),
                         ),
-                      ],
+                        Marker(
+                          markerId: const MarkerId('ride-end'),
+                          position: routeEnd,
+                          infoWindow: const InfoWindow(title: 'Position'),
+                          icon: BitmapDescriptor.defaultMarkerWithHue(
+                            BitmapDescriptor.hueOrange,
+                          ),
+                        ),
+                      },
                     ),
                   ),
                 ),
@@ -438,39 +417,6 @@ class _RideStatTile extends StatelessWidget {
             ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _RideMapDot extends StatelessWidget {
-  const _RideMapDot({required this.icon, this.filled = false});
-
-  final IconData icon;
-  final bool filled;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: filled ? const Color(0xFF1CB7B0) : Colors.white,
-        shape: BoxShape.circle,
-        border: Border.all(
-          color: const Color(0xFFFF982F),
-          width: filled ? 0 : 2,
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.16),
-            blurRadius: 8,
-            offset: const Offset(0, 3),
-          ),
-        ],
-      ),
-      child: Icon(
-        icon,
-        color: filled ? Colors.white : const Color(0xFFFF982F),
-        size: 20,
       ),
     );
   }

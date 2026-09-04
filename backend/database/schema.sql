@@ -138,8 +138,8 @@ CREATE TABLE payments (
     user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
 
     amount          DECIMAL(8, 3) NOT NULL,
-    method          VARCHAR(30) DEFAULT 'simulated',
-    -- 'simulated' pour le MVP ; plus tard : 'sobflous', 'd17', 'card'...
+    method          VARCHAR(30) DEFAULT 'wallet',
+    -- Paiement de trajet uniquement via wallet. Recharge : 'card', 'd17', 'sobflous'.
 
     status          VARCHAR(20) DEFAULT 'success'
                     CHECK (status IN ('pending', 'success', 'failed')),

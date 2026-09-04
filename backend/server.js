@@ -19,6 +19,7 @@ const db = require('./config/db');
 const authRoutes = require('./routes/authRoutes');
 const vehicleRoutes = require('./routes/vehicleRoutes');
 const rentalRoutes = require('./routes/rentalRoutes');
+const walletRoutes = require('./routes/walletRoutes');
 
 const app = express();
 
@@ -56,6 +57,9 @@ app.use('/api/vehicles', vehicleRoutes);
 
 // Toutes les routes locations sous /api/rentals
 app.use('/api/rentals', rentalRoutes);
+
+// Wallet : solde, historique et recharge carte / D17 / Sobflous
+app.use('/api/wallet', walletRoutes);
 
 // --- Gestion des routes inexistantes (404) ---
 // Si aucune route ci-dessus ne correspond, on répond proprement

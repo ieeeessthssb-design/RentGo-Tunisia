@@ -9,6 +9,7 @@ import '../models.dart';
 import '../ui.dart';
 import 'active_rental_page.dart';
 import 'vehicle_detail_page.dart';
+import 'wallet_page.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key});
@@ -39,6 +40,12 @@ class _HomePageState extends State<HomePage> {
 
     final vehicles = await scope.api.fetchVehicles(token);
     final activeRental = await scope.api.fetchActiveRental(token);
+    try {
+      final wallet = await scope.api.fetchWallet(token);
+      scope.session.updateWalletBalance(wallet.balance);
+    } catch (_) {
+      // Keep the last known wallet balance if the wallet route is unavailable.
+    }
     return _HomeData(vehicles: vehicles, activeRental: activeRental);
   }
 
@@ -230,9 +237,10 @@ class _HomePageState extends State<HomePage> {
 
     controller.dispose();
     if (result != null && mounted) {
-      Navigator.of(context).push(
+      await Navigator.of(context).push(
         MaterialPageRoute(builder: (_) => VehicleDetailPage(vehicle: result)),
       );
+      if (mounted) await _refresh();
     }
   }
 
@@ -283,12 +291,45 @@ class _HomePageState extends State<HomePage> {
                     ),
                   ),
                   IconButton(
+                    onPressed: () async {
+                      await Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const WalletPage()),
+                      );
+                      if (mounted) _refresh();
+                    },
+                    icon: const Icon(Icons.account_balance_wallet_rounded),
+                  ),
+                  IconButton(
                     onPressed: _refresh,
                     icon: const Icon(Icons.refresh_rounded),
                   ),
                 ],
               ),
               const SizedBox(height: 18),
+              if ((user?.walletBalance ?? 0) <= 0) ...[
+                AppPanel(
+                  child: Row(
+                    children: [
+                      const Icon(Icons.account_balance_wallet_rounded, color: Color(0xFFFF982F)),
+                      const SizedBox(width: 12),
+                      const Expanded(
+                        child: Text(
+                          'Wallet a 0 TND. Rechargez pour reserver ou demarrer une location.',
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          Navigator.of(context).push(
+                            MaterialPageRoute(builder: (_) => const WalletPage()),
+                          );
+                        },
+                        child: const Text('Wallet'),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 18),
+              ],
               AppHeroFrame(
                 child: Padding(
                   padding: const EdgeInsets.all(22),
@@ -409,12 +450,13 @@ class _HomePageState extends State<HomePage> {
                   vehicles: data?.vehicles ?? const [],
                   userName: user?.fullName.split(' ').first ?? 'rider',
                   onScan: _openQrDialog,
-                  onVehicleTap: (vehicle) {
-                    Navigator.of(context).push(
+                  onVehicleTap: (vehicle) async {
+                    await Navigator.of(context).push(
                       MaterialPageRoute(
                         builder: (_) => VehicleDetailPage(vehicle: vehicle),
                       ),
                     );
+                    if (mounted) _refresh();
                   },
                 ),
                 const SizedBox(height: 20),
@@ -437,12 +479,13 @@ class _HomePageState extends State<HomePage> {
                     final vehicle = data!.vehicles[index];
                     return VehicleMiniCard(
                       vehicle: vehicle,
-                      onTap: () {
-                        Navigator.of(context).push(
+                      onTap: () async {
+                        await Navigator.of(context).push(
                           MaterialPageRoute(
                             builder: (_) => VehicleDetailPage(vehicle: vehicle),
                           ),
                         );
+                        if (mounted) _refresh();
                       },
                     );
                   },
@@ -830,7 +873,10 @@ class _VehicleMapMarker extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isBike = vehicle.isBike;
-    final color = isBike ? const Color(0xFF19B8B3) : const Color(0xFFFF8A2A);
+    final isBooked = vehicle.isBooked;
+    final color = isBooked
+        ? const Color(0xFFEA580C)
+        : (isBike ? const Color(0xFF19B8B3) : const Color(0xFFFF8A2A));
 
     return GestureDetector(
       onTap: onTap,
@@ -874,7 +920,7 @@ class _VehicleMapMarker extends StatelessWidget {
                 ],
               ),
               child: Text(
-                '${vehicle.batteryLevel}%',
+                isBooked ? 'Booked' : '${vehicle.batteryLevel}%',
                 style: const TextStyle(
                   color: Color(0xFF20343A),
                   fontSize: 11,
