@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
-import 'package:latlong2/latlong.dart';
+import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../app.dart';
+import '../maps_config.dart';
 import '../models.dart';
+import '../places_service.dart';
 import '../ui.dart';
+import '../widgets/google_map_view.dart';
 import 'active_rental_page.dart';
 import 'vehicle_detail_page.dart';
 import 'wallet_page.dart';
@@ -310,7 +312,10 @@ class _HomePageState extends State<HomePage> {
                 AppPanel(
                   child: Row(
                     children: [
-                      const Icon(Icons.account_balance_wallet_rounded, color: Color(0xFFFF982F)),
+                      const Icon(
+                        Icons.account_balance_wallet_rounded,
+                        color: Color(0xFFFF982F),
+                      ),
                       const SizedBox(width: 12),
                       const Expanded(
                         child: Text(
@@ -320,7 +325,9 @@ class _HomePageState extends State<HomePage> {
                       TextButton(
                         onPressed: () {
                           Navigator.of(context).push(
-                            MaterialPageRoute(builder: (_) => const WalletPage()),
+                            MaterialPageRoute(
+                              builder: (_) => const WalletPage(),
+                            ),
                           );
                         },
                         child: const Text('Wallet'),
@@ -514,7 +521,7 @@ class _SousseFleetMap extends StatefulWidget {
     required this.onVehicleTap,
   });
 
-  static const LatLng _sousseCenter = LatLng(35.8282, 10.6387);
+  static const LatLng _sousseCenter = LatLng(kSousseLatitude, kSousseLongitude);
 
   final List<Vehicle> vehicles;
   final String userName;
@@ -526,7 +533,128 @@ class _SousseFleetMap extends StatefulWidget {
 }
 
 class _SousseFleetMapState extends State<_SousseFleetMap> {
+  static const _places = PlacesService();
+
+  final TextEditingController _searchController = TextEditingController();
+  Timer? _searchDebounce;
   String _filter = 'all';
+  MapType _mapType = MapType.normal;
+  CameraPosition _camera = const CameraPosition(
+    target: _SousseFleetMap._sousseCenter,
+    zoom: 14.2,
+  );
+  List<PlaceSuggestion> _suggestions = const [];
+  bool _searching = false;
+  Marker? _placeMarker;
+
+  @override
+  void dispose() {
+    _searchDebounce?.cancel();
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _onSearchChanged(String value) async {
+    _searchDebounce?.cancel();
+    if (value.trim().length < 2) {
+      setState(() {
+        _suggestions = const [];
+        _searching = false;
+      });
+      return;
+    }
+
+    setState(() => _searching = true);
+    _searchDebounce = Timer(const Duration(milliseconds: 350), () async {
+      try {
+        final results = await _places.autocomplete(value);
+        if (!mounted) return;
+        setState(() {
+          _suggestions = results;
+          _searching = false;
+        });
+      } catch (error) {
+        if (!mounted) return;
+        setState(() {
+          _suggestions = const [];
+          _searching = false;
+        });
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Recherche de lieu impossible: $error')),
+        );
+      }
+    });
+  }
+
+  Future<void> _selectPlace(PlaceSuggestion suggestion) async {
+    FocusScope.of(context).unfocus();
+    try {
+      final position = await _places.details(suggestion.placeId);
+      if (!mounted) return;
+      setState(() {
+        _searchController.text = suggestion.title;
+        _suggestions = const [];
+        _placeMarker = Marker(
+          markerId: const MarkerId('selected-place'),
+          position: position,
+          infoWindow: InfoWindow(
+            title: suggestion.title,
+            snippet: suggestion.subtitle,
+          ),
+          icon: BitmapDescriptor.defaultMarkerWithHue(
+            BitmapDescriptor.hueAzure,
+          ),
+        );
+        _camera = CameraPosition(target: position, zoom: 16);
+      });
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Lieu introuvable: $error')));
+    }
+  }
+
+  void _goToSousse() {
+    setState(() {
+      _camera = const CameraPosition(
+        target: _SousseFleetMap._sousseCenter,
+        zoom: 14.2,
+      );
+    });
+  }
+
+  Set<Marker> _markersFor(List<Vehicle> vehicles) {
+    return {
+      Marker(
+        markerId: const MarkerId('sousse-center'),
+        position: _SousseFleetMap._sousseCenter,
+        infoWindow: const InfoWindow(title: 'Sousse'),
+        icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueBlue),
+      ),
+      ?_placeMarker,
+      for (final vehicle in vehicles)
+        Marker(
+          markerId: MarkerId(vehicle.id),
+          position: LatLng(vehicle.latitude, vehicle.longitude),
+          onTap: () => widget.onVehicleTap(vehicle),
+          infoWindow: InfoWindow(
+            title: vehicle.typeLabel,
+            snippet: vehicle.isBooked
+                ? 'Reserve'
+                : '${vehicle.batteryLevel}% batterie',
+            onTap: () => widget.onVehicleTap(vehicle),
+          ),
+          icon: BitmapDescriptor.defaultMarkerWithHue(
+            vehicle.isBooked
+                ? BitmapDescriptor.hueOrange
+                : (vehicle.isBike
+                      ? BitmapDescriptor.hueCyan
+                      : BitmapDescriptor.hueYellow),
+          ),
+        ),
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -555,80 +683,10 @@ class _SousseFleetMapState extends State<_SousseFleetMap> {
         child: Stack(
           children: [
             Positioned.fill(
-              child: FlutterMap(
-                options: const MapOptions(
-                  initialCenter: _SousseFleetMap._sousseCenter,
-                  initialZoom: 14.2,
-                  minZoom: 12,
-                  maxZoom: 18,
-                  interactionOptions: InteractionOptions(
-                    flags:
-                        InteractiveFlag.drag |
-                        InteractiveFlag.pinchZoom |
-                        InteractiveFlag.doubleTapZoom,
-                  ),
-                ),
-                children: [
-                  TileLayer(
-                    urlTemplate:
-                        'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                    userAgentPackageName: 'com.rentgo.tunisia',
-                  ),
-                  MarkerLayer(
-                    markers: [
-                      Marker(
-                        point: _SousseFleetMap._sousseCenter,
-                        width: 64,
-                        height: 64,
-                        alignment: Alignment.center,
-                        child: IgnorePointer(
-                          child: DecoratedBox(
-                            decoration: BoxDecoration(
-                              color: const Color(
-                                0xFF2563EB,
-                              ).withValues(alpha: 0.12),
-                              shape: BoxShape.circle,
-                            ),
-                            child: Center(
-                              child: Container(
-                                width: 18,
-                                height: 18,
-                                decoration: BoxDecoration(
-                                  color: const Color(0xFF3B82F6),
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: Colors.white,
-                                    width: 3,
-                                  ),
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: Colors.black.withValues(
-                                        alpha: 0.16,
-                                      ),
-                                      blurRadius: 8,
-                                      offset: const Offset(0, 3),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
-                          ),
-                        ),
-                      ),
-                      for (final vehicle in positionedVehicles)
-                        Marker(
-                          point: LatLng(vehicle.latitude, vehicle.longitude),
-                          width: 58,
-                          height: 72,
-                          alignment: Alignment.topCenter,
-                          child: _VehicleMapMarker(
-                            vehicle: vehicle,
-                            onTap: () => widget.onVehicleTap(vehicle),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
+              child: RentGoGoogleMap(
+                initialCamera: _camera,
+                mapType: _mapType,
+                markers: _markersFor(positionedVehicles),
               ),
             ),
             Positioned(
@@ -681,79 +739,139 @@ class _SousseFleetMapState extends State<_SousseFleetMap> {
                     ),
                   ],
                 ),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 18,
-                    vertical: 15,
-                  ),
-                  child: Row(
-                    children: [
-                      Icon(
-                        Icons.search_rounded,
-                        color: kRentGoText.withValues(alpha: 0.58),
-                        size: 23,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 4,
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Text(
-                          'Ou allez-vous ?',
-                          style: Theme.of(context).textTheme.bodyLarge
-                              ?.copyWith(
-                                color: kRentGoText.withValues(alpha: 0.62),
-                                fontWeight: FontWeight.w600,
+                      child: Row(
+                        children: [
+                          Icon(
+                            Icons.search_rounded,
+                            color: kRentGoText.withValues(alpha: 0.58),
+                            size: 23,
+                          ),
+                          const SizedBox(width: 10),
+                          Expanded(
+                            child: TextField(
+                              controller: _searchController,
+                              textInputAction: TextInputAction.search,
+                              decoration: const InputDecoration(
+                                hintText: 'Ou allez-vous ?',
+                                border: InputBorder.none,
+                                enabledBorder: InputBorder.none,
+                                focusedBorder: InputBorder.none,
                               ),
+                              onChanged: _onSearchChanged,
+                            ),
+                          ),
+                          if (_searching)
+                            const SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          else if (_searchController.text.isNotEmpty)
+                            IconButton(
+                              onPressed: () {
+                                _searchController.clear();
+                                setState(() {
+                                  _suggestions = const [];
+                                  _placeMarker = null;
+                                });
+                              },
+                              icon: const Icon(Icons.close_rounded, size: 20),
+                            ),
+                        ],
+                      ),
+                    ),
+                    if (_suggestions.isNotEmpty)
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 180),
+                        child: ListView.separated(
+                          shrinkWrap: true,
+                          padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
+                          itemCount: _suggestions.length,
+                          separatorBuilder: (_, _) => const Divider(height: 1),
+                          itemBuilder: (context, index) {
+                            final suggestion = _suggestions[index];
+                            return ListTile(
+                              dense: true,
+                              leading: const Icon(Icons.place_outlined),
+                              title: Text(suggestion.title),
+                              subtitle: suggestion.subtitle.isEmpty
+                                  ? null
+                                  : Text(suggestion.subtitle),
+                              onTap: () => _selectPlace(suggestion),
+                            );
+                          },
                         ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+            if (_suggestions.isEmpty)
+              Positioned(
+                left: 0,
+                right: 0,
+                top: 126,
+                child: SizedBox(
+                  height: 44,
+                  child: ListView(
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    scrollDirection: Axis.horizontal,
+                    children: [
+                      _MapFilterChip(
+                        label: 'Tous',
+                        selected: _filter == 'all',
+                        onTap: () => setState(() => _filter = 'all'),
+                      ),
+                      _MapFilterChip(
+                        label: 'Velos',
+                        count: bikeCount,
+                        selected: _filter == 'bike',
+                        onTap: () => setState(() => _filter = 'bike'),
+                      ),
+                      _MapFilterChip(
+                        label: 'Trottinettes',
+                        count: scooterCount,
+                        selected: _filter == 'scooter',
+                        onTap: () => setState(() => _filter = 'scooter'),
+                      ),
+                      _MapFilterChip(
+                        label: 'Batterie > 50%',
+                        count: chargedCount,
+                        selected: _filter == 'charged',
+                        onTap: () => setState(() => _filter = 'charged'),
                       ),
                     ],
                   ),
                 ),
               ),
-            ),
-            Positioned(
-              left: 0,
-              right: 0,
-              top: 126,
-              child: SizedBox(
-                height: 44,
-                child: ListView(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  scrollDirection: Axis.horizontal,
-                  children: [
-                    _MapFilterChip(
-                      label: 'Tous',
-                      selected: _filter == 'all',
-                      onTap: () => setState(() => _filter = 'all'),
-                    ),
-                    _MapFilterChip(
-                      label: 'Velos',
-                      count: bikeCount,
-                      selected: _filter == 'bike',
-                      onTap: () => setState(() => _filter = 'bike'),
-                    ),
-                    _MapFilterChip(
-                      label: 'Trottinettes',
-                      count: scooterCount,
-                      selected: _filter == 'scooter',
-                      onTap: () => setState(() => _filter = 'scooter'),
-                    ),
-                    _MapFilterChip(
-                      label: 'Batterie > 50%',
-                      count: chargedCount,
-                      selected: _filter == 'charged',
-                      onTap: () => setState(() => _filter = 'charged'),
-                    ),
-                  ],
-                ),
-              ),
-            ),
             Positioned(
               right: 18,
               top: 260,
               child: Column(
-                children: const [
-                  _MapFloatingButton(icon: Icons.my_location_rounded),
-                  SizedBox(height: 16),
-                  _MapFloatingButton(icon: Icons.layers_rounded),
+                children: [
+                  _MapFloatingButton(
+                    icon: Icons.my_location_rounded,
+                    onTap: _goToSousse,
+                  ),
+                  const SizedBox(height: 16),
+                  _MapFloatingButton(
+                    icon: Icons.layers_rounded,
+                    onTap: () {
+                      setState(() {
+                        _mapType = _mapType == MapType.normal
+                            ? MapType.hybrid
+                            : MapType.normal;
+                      });
+                    },
+                  ),
                 ],
               ),
             ),
@@ -807,7 +925,7 @@ class _MapFilterChip extends StatelessWidget {
         ? const Color(0xFF19B8B3)
         : const Color(0xFFE7FAF7).withValues(alpha: 0.96);
     final foreground = selected ? Colors.white : kRentGoPrimary;
-    final text = count == null ? label : '$label';
+    final text = count == null ? label : label;
 
     return Padding(
       padding: const EdgeInsets.only(right: 10),
@@ -837,100 +955,26 @@ class _MapFilterChip extends StatelessWidget {
 }
 
 class _MapFloatingButton extends StatelessWidget {
-  const _MapFloatingButton({required this.icon});
+  const _MapFloatingButton({required this.icon, required this.onTap});
 
   final IconData icon;
-
-  @override
-  Widget build(BuildContext context) {
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: Colors.white,
-        shape: BoxShape.circle,
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.14),
-            blurRadius: 18,
-            offset: const Offset(0, 8),
-          ),
-        ],
-      ),
-      child: SizedBox(
-        width: 56,
-        height: 56,
-        child: Icon(icon, color: const Color(0xFF13B7B3), size: 25),
-      ),
-    );
-  }
-}
-
-class _VehicleMapMarker extends StatelessWidget {
-  const _VehicleMapMarker({required this.vehicle, required this.onTap});
-
-  final Vehicle vehicle;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final isBike = vehicle.isBike;
-    final isBooked = vehicle.isBooked;
-    final color = isBooked
-        ? const Color(0xFFEA580C)
-        : (isBike ? const Color(0xFF19B8B3) : const Color(0xFFFF8A2A));
-
-    return GestureDetector(
-      onTap: onTap,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 40,
-            height: 40,
-            decoration: BoxDecoration(
-              color: isBike ? color : Colors.white,
-              shape: BoxShape.circle,
-              border: Border.all(color: color, width: isBike ? 0 : 2),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.16),
-                  blurRadius: 12,
-                  offset: const Offset(0, 6),
-                ),
-              ],
-            ),
-            child: Icon(
-              isBike ? Icons.pedal_bike_rounded : Icons.bolt_rounded,
-              color: isBike ? Colors.white : color,
-              size: 22,
-            ),
-          ),
-          Transform.translate(
-            offset: const Offset(0, -4),
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-              decoration: BoxDecoration(
-                color: Colors.white,
-                borderRadius: BorderRadius.circular(10),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.12),
-                    blurRadius: 6,
-                    offset: const Offset(0, 2),
-                  ),
-                ],
-              ),
-              child: Text(
-                isBooked ? 'Booked' : '${vehicle.batteryLevel}%',
-                style: const TextStyle(
-                  color: Color(0xFF20343A),
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                  height: 1,
-                ),
-              ),
-            ),
-          ),
-        ],
+    return Material(
+      color: Colors.white,
+      shape: const CircleBorder(),
+      elevation: 4,
+      shadowColor: Colors.black.withValues(alpha: 0.14),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        child: SizedBox(
+          width: 56,
+          height: 56,
+          child: Icon(icon, color: const Color(0xFF13B7B3), size: 25),
+        ),
       ),
     );
   }

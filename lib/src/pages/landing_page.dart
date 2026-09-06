@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../ui.dart';
+import 'admin_login_page.dart';
 import 'login_page.dart';
 import 'register_page.dart';
 
@@ -157,6 +158,25 @@ class LandingPage extends StatelessWidget {
                       ),
                     ),
                   ],
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed: () {
+                      Navigator.of(context).push(
+                        MaterialPageRoute(builder: (_) => const AdminLoginPage()),
+                      );
+                    },
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: kRentGoText,
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 16),
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+                      side: BorderSide(color: kRentGoText.withValues(alpha: 0.18)),
+                    ),
+                    icon: const Icon(Icons.admin_panel_settings_rounded),
+                    label: const Text('Admin access'),
+                  ),
                 ),
               ],
             ),

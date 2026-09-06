@@ -40,10 +40,14 @@ class _LoginPageState extends State<LoginPage> {
 
     setState(() => _busy = true);
     try {
-      final api = AppScope.of(context).api;
+      final scope = AppScope.of(context);
+      final api = scope.api;
       final session = await api.login(phoneNumber: phone, password: password);
-      AppScope.of(context).session.setSession(session);
+      if (session.user.role.toLowerCase() == 'admin') {
+        throw ApiException('Use the admin login to access this account.');
+      }
       if (!mounted) return;
+      scope.session.setSession(session);
       Navigator.of(context).pushAndRemoveUntil(
         MaterialPageRoute(builder: (_) => const ShellPage()),
         (route) => false,

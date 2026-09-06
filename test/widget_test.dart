@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:rent_go/main.dart';
+import 'package:rent_go/src/app.dart';
 
 void main() {
   testWidgets('app boots on the landing screen', (WidgetTester tester) async {

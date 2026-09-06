@@ -622,7 +622,7 @@ class _RatingPageState extends State<RatingPage> {
                   ),
                   const SizedBox(height: 16),
                   DropdownButtonFormField<String>(
-                    value: _category,
+                    initialValue: _category,
                     decoration: const InputDecoration(labelText: 'Categorie'),
                     items: const [
                       DropdownMenuItem(value: 'Freins', child: Text('Freins')),
