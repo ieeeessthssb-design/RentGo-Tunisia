@@ -8,6 +8,14 @@
 
 const { Pool } = require('pg');
 const { randomUUID } = require('crypto');
+const bcrypt = require('bcrypt');
+
+const DEMO_ADMIN = {
+    fullName: process.env.DEMO_ADMIN_NAME || 'RentGo Administrator',
+    email: process.env.DEMO_ADMIN_EMAIL || 'admin@rentgo.tn',
+    phoneNumber: process.env.DEMO_ADMIN_PHONE || '+21620123456',
+    password: process.env.DEMO_ADMIN_PASSWORD || 'RentGoAdmin2026!',
+};
 
 const DEFAULT_SEED_VEHICLES = [
     {
@@ -160,8 +168,10 @@ class MockDatabase {
         this.state = {
             users: [],
             otp_codes: [],
+            password_reset_tokens: [],
             vehicles: clone(DEFAULT_SEED_VEHICLES),
             rentals: [],
+            rental_locations: [],
             payments: [],
             wallet_transactions: [],
             issue_reports: [],
@@ -234,6 +244,51 @@ class MockDatabase {
             return { rows };
         }
 
+        if (q === 'select id, email from users where email = $1 for update') {
+            const [email] = params;
+            const user = this.state.users.find((item) => item.email === email);
+            return { rows: user ? [{ id: user.id, email: user.email }] : [] };
+        }
+
+        if (q === 'delete from password_reset_tokens where user_id = $1') {
+            const [userId] = params;
+            this.state.password_reset_tokens = this.state.password_reset_tokens
+                .filter((item) => item.user_id !== userId);
+            return { rows: [] };
+        }
+
+        if (q.startsWith('insert into password_reset_tokens (user_id, token_hash, expires_at)')) {
+            const [userId, tokenHash, expiresAt] = params;
+            this.state.password_reset_tokens.push({
+                id: randomUUID(),
+                user_id: userId,
+                token_hash: tokenHash,
+                expires_at: new Date(expiresAt),
+                used_at: null,
+            });
+            return { rows: [] };
+        }
+
+        if (q.startsWith('select id, user_id, expires_at, used_at from password_reset_tokens where token_hash = $1')) {
+            const [tokenHash] = params;
+            const reset = this.state.password_reset_tokens.find((item) => item.token_hash === tokenHash);
+            return { rows: reset ? [clone(reset)] : [] };
+        }
+
+        if (q === 'update users set password_hash = $1 where id = $2') {
+            const [passwordHash, id] = params;
+            const user = this.state.users.find((item) => item.id === id);
+            if (user) user.password_hash = passwordHash;
+            return { rows: [] };
+        }
+
+        if (q.startsWith('update password_reset_tokens set used_at = now() where id = $1')) {
+            const [id] = params;
+            const reset = this.state.password_reset_tokens.find((item) => item.id === id);
+            if (reset) reset.used_at = new Date();
+            return { rows: [] };
+        }
+
         if (q.startsWith('insert into users (full_name, email, phone_number, cin, password_hash)')) {
             const [fullName, email, phoneNumber, cin, passwordHash] = params;
             const user = {
@@ -286,8 +341,13 @@ class MockDatabase {
             };
         }
 
-        if (q.startsWith('insert into otp_codes (phone_number, email, otp_hash, expires_at, attempts, code)')) {
-            const [phoneNumber, email, otpHash, expiresAt] = params;
+        if (q.startsWith('insert into otp_codes (phone_number, email, otp_hash, expires_at, attempts, code)') ||
+            q.startsWith('insert into otp_codes (phone_number, otp_hash, expires_at, attempts, code)')) {
+            const hasEmail = q.includes('(phone_number, email,');
+            const [phoneNumber, ...values] = params;
+            const email = hasEmail ? values[0] : null;
+            const otpHash = hasEmail ? values[1] : values[0];
+            const expiresAt = hasEmail ? values[2] : values[1];
             const existing = this.state.otp_codes.find((otp) => otp.phone_number === phoneNumber);
             const otp = existing || {
                 id: randomUUID(),
@@ -355,6 +415,16 @@ class MockDatabase {
             const user = this.state.users.find((item) => item.phone_number === phoneNumber);
             if (user) {
                 user.is_verified = true;
+            }
+            return { rows: [] };
+        }
+
+        if (q === 'update users set is_verified = true, role = $1 where phone_number = $2') {
+            const [role, phoneNumber] = params;
+            const user = this.state.users.find((item) => item.phone_number === phoneNumber);
+            if (user) {
+                user.is_verified = true;
+                user.role = role;
             }
             return { rows: [] };
         }
@@ -493,9 +563,50 @@ class MockDatabase {
             return { rows: [clone(vehicle)] };
         }
 
-        if (q === 'select * from rentals where id = $1 and status = $2') {
-            const [id, status] = params;
-            const rental = this.state.rentals.find((item) => item.id === id && item.status === status);
+        if (q === "update vehicles set status = 'available', booked_by_user_id = null, booked_at = null where id = $1 returning *") {
+            const [id] = params;
+            const vehicle = this.state.vehicles.find((item) => item.id === id);
+            if (!vehicle) return { rows: [] };
+            vehicle.status = 'available';
+            vehicle.booked_by_user_id = null;
+            vehicle.booked_at = null;
+            return { rows: [clone(vehicle)] };
+        }
+
+        if (q === 'select id, vehicle_id from rentals where id = $1 and user_id = $2 and status = \'ongoing\'') {
+            const [id, userId] = params;
+            const rental = this.state.rentals.find((item) => item.id === id && item.user_id === userId && item.status === 'ongoing');
+            return { rows: rental ? [{ id: rental.id, vehicle_id: rental.vehicle_id }] : [] };
+        }
+
+        if (q.startsWith('insert into rental_locations (rental_id, latitude, longitude)')) {
+            const [rentalId, latitude, longitude] = params;
+            const location = {
+                id: randomUUID(),
+                rental_id: rentalId,
+                latitude,
+                longitude,
+                recorded_at: new Date(),
+            };
+            this.state.rental_locations.push(location);
+            return { rows: [clone(location)] };
+        }
+
+        if (q === 'update vehicles set latitude = $1, longitude = $2 where id = $3') {
+            const [latitude, longitude, id] = params;
+            const vehicle = this.state.vehicles.find((item) => item.id === id);
+            if (vehicle) {
+                vehicle.latitude = latitude;
+                vehicle.longitude = longitude;
+            }
+            return { rows: [] };
+        }
+
+        if (q === 'select * from rentals where id = $1 and user_id = $2 and status = $3') {
+            const [id, userId, status] = params;
+            const rental = this.state.rentals.find(
+                (item) => item.id === id && item.user_id === userId && item.status === status,
+            );
             return { rows: rental ? [clone(rental)] : [] };
         }
 
@@ -619,6 +730,14 @@ class MockDatabase {
                         vehicle_latitude: vehicle.latitude,
                         vehicle_longitude: vehicle.longitude,
                         price_per_minute: vehicle.price_per_minute,
+                        location_track: this.state.rental_locations
+                            .filter((location) => location.rental_id === rental.id)
+                            .sort((a, b) => new Date(a.recorded_at) - new Date(b.recorded_at))
+                            .map((location) => ({
+                                latitude: location.latitude,
+                                longitude: location.longitude,
+                                recordedAt: location.recorded_at,
+                            })),
                     },
                 ],
             };
@@ -712,6 +831,32 @@ async function ensureWalletSchema(client) {
     await client.query('CREATE INDEX IF NOT EXISTS idx_wallet_transactions_user ON wallet_transactions(user_id)');
 }
 
+async function ensureRentalLocationSchema(client) {
+    await client.query(`
+        CREATE TABLE IF NOT EXISTS rental_locations (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            rental_id UUID NOT NULL REFERENCES rentals(id) ON DELETE CASCADE,
+            latitude DECIMAL(10, 8) NOT NULL,
+            longitude DECIMAL(11, 8) NOT NULL,
+            recorded_at TIMESTAMP NOT NULL DEFAULT NOW()
+        )
+    `);
+    await client.query('CREATE INDEX IF NOT EXISTS idx_rental_locations_rental ON rental_locations(rental_id, recorded_at)');
+}
+
+async function ensurePasswordResetSchema(client) {
+    await client.query(`
+        CREATE TABLE IF NOT EXISTS password_reset_tokens (
+            id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+            user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            token_hash CHAR(64) NOT NULL UNIQUE,
+            expires_at TIMESTAMPTZ NOT NULL,
+            used_at TIMESTAMPTZ
+        )
+    `);
+    await client.query('CREATE INDEX IF NOT EXISTS idx_password_reset_tokens_user ON password_reset_tokens(user_id)');
+}
+
 const mockDatabase = new MockDatabase();
 let activeDatabase = process.env.DB_MODE === 'memory' ? mockDatabase : realPool;
 let usingMockDatabase = activeDatabase === mockDatabase;
@@ -738,6 +883,8 @@ const ready = usingMockDatabase
                 .then(() => ensureOtpSchema(client))
                 .then(() => ensureVehicleSchema(client))
                 .then(() => ensureWalletSchema(client))
+                .then(() => ensureRentalLocationSchema(client))
+                .then(() => ensurePasswordResetSchema(client))
                 .then(() => {
                     console.log('✅ Connecté à la base de données PostgreSQL');
                     client.release();
@@ -749,7 +896,8 @@ const ready = usingMockDatabase
         })
         .catch((err) => {
             activateMockDatabase(err);
-        });
+        })
+    .then(() => ensureDemoAdmin());
 
 if (usingMockDatabase) {
     console.log('ℹ️ DB_MODE=memory: base mémoire locale activée');
@@ -780,6 +928,35 @@ async function connect() {
         }
         throw error;
     }
+}
+
+async function ensureDemoAdmin() {
+    if (process.env.NODE_ENV === 'production' || process.env.SEED_DEMO_ADMIN === 'false') {
+        return;
+    }
+
+    const existing = await query('SELECT * FROM users WHERE phone_number = $1', [DEMO_ADMIN.phoneNumber]);
+
+    if (existing.rows.length === 0) {
+        const passwordHash = await bcrypt.hash(DEMO_ADMIN.password, 10);
+        await query(
+            `INSERT INTO users (full_name, email, phone_number, cin, password_hash)
+             VALUES ($1, $2, $3, $4, $5)`,
+            [
+                DEMO_ADMIN.fullName,
+                DEMO_ADMIN.email,
+                DEMO_ADMIN.phoneNumber,
+                null,
+                passwordHash,
+            ],
+        );
+        console.log(`✅ Compte admin de développement créé : ${DEMO_ADMIN.phoneNumber}`);
+    }
+
+    await query(
+        'UPDATE users SET is_verified = TRUE, role = $1 WHERE phone_number = $2',
+        ['admin', DEMO_ADMIN.phoneNumber],
+    );
 }
 
 module.exports = { query, connect, ready };

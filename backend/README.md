@@ -46,6 +46,13 @@ npm install
 Si ces variables Twilio ne sont pas définies, le backend garde un
 fallback console pour le développement local.
 
+Pour les liens de réinitialisation de mot de passe, configurez :
+- `WEB_APP_URL` : URL publique de l'application Flutter Web
+- `MAIL_HOST`, `MAIL_PORT`, `MAIL_USERNAME`, `MAIL_PASSWORD`, `MAIL_FROM`
+  (les anciens noms `SMTP_*` restent également acceptés)
+
+Sans SMTP, le lien est affiché dans la console du backend uniquement en développement.
+
 ## Lancer le serveur
 
 En développement (redémarre automatiquement à chaque modification) :
@@ -69,10 +76,14 @@ dans `.env`).
 | POST    | `/api/auth/verify-otp`                | Valider le code reçu (voir console)  | Non |
 | POST    | `/api/auth/resend-otp`                | Renvoyer un nouveau code OTP        | Non |
 | POST    | `/api/auth/login`                     | Connexion → renvoie un token         | Non |
+| POST    | `/api/auth/forgot-password`           | Envoie un lien de réinitialisation   | Non |
+| POST    | `/api/auth/reset-password`            | Applique un nouveau mot de passe     | Non |
 | GET     | `/api/vehicles`                       | Liste des véhicules disponibles      | Oui |
 | GET     | `/api/vehicles/:id`                   | Détail d'un véhicule                 | Oui |
 | GET     | `/api/vehicles/qr/:qrCode`            | Trouver un véhicule par QR code      | Oui |
+| POST    | `/api/vehicles/:id/cancel-reservation`| Annuler sa propre réservation        | Oui |
 | POST    | `/api/rentals/start`                  | Démarrer une location                | Oui |
+| POST    | `/api/rentals/:id/locations`          | Enregistrer une position du trajet   | Oui |
 | POST    | `/api/rentals/:id/end`                | Terminer une location                | Oui |
 | GET     | `/api/rentals/history`                | Historique de mes locations          | Oui |
 
@@ -85,7 +96,7 @@ avec le token reçu lors du login.
 # 1. Inscription
 curl -X POST http://localhost:3000/api/auth/register \
   -H "Content-Type: application/json" \
-  -d '{"fullName":"Test User","phoneNumber":"+21612345678","password":"motdepasse123"}'
+  -d '{"fullName":"Test User","phoneNumber":"+21612345678","email":"test@example.com","password":"motdepasse123"}'
 
 # → regardez la console du serveur : le code OTP y est affiché (simulation)
 

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'api_client.dart';
 import 'pages/landing_page.dart';
+import 'pages/reset_password_page.dart';
 import 'session_controller.dart';
 import 'theme.dart';
 
@@ -48,8 +49,15 @@ class _RentGoAppState extends State<RentGoApp> {
         debugShowCheckedModeBanner: false,
         title: 'RentGo Tunisia',
         theme: buildRentGoTheme(),
-        home: const LandingPage(),
+        home: _initialPage(),
       ),
     );
+  }
+
+  Widget _initialPage() {
+    final token = Uri.base.queryParameters['resetToken'];
+    return token == null || token.isEmpty
+        ? const LandingPage()
+        : ResetPasswordPage(token: token);
   }
 }

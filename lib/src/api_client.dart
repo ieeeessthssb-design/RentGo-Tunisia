@@ -53,7 +53,10 @@ class ApiClient {
     }
   }
 
-  Never _throwApiError(http.Response response, [String fallback = 'Request failed']) {
+  Never _throwApiError(
+    http.Response response, [
+    String fallback = 'Request failed',
+  ]) {
     final body = _decodeBody(response);
     final message = body is Map<String, dynamic> && body['message'] != null
         ? body['message'].toString()
@@ -68,17 +71,19 @@ class ApiClient {
     String? cin,
     required String password,
   }) async {
-    final response = await http.post(
-      _uri('/auth/register'),
-      headers: _jsonHeaders(),
-      body: jsonEncode({
-        'fullName': fullName,
-        'phoneNumber': phoneNumber,
-        'email': email,
-        if (cin != null && cin.isNotEmpty) 'cin': cin,
-        'password': password,
-      }),
-    ).timeout(_timeout);
+    final response = await http
+        .post(
+          _uri('/auth/register'),
+          headers: _jsonHeaders(),
+          body: jsonEncode({
+            'fullName': fullName,
+            'phoneNumber': phoneNumber,
+            'email': email,
+            if (cin != null && cin.isNotEmpty) 'cin': cin,
+            'password': password,
+          }),
+        )
+        .timeout(_timeout);
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to register');
@@ -95,30 +100,27 @@ class ApiClient {
     required String phoneNumber,
     required String code,
   }) async {
-    final response = await http.post(
-      _uri('/auth/verify-otp'),
-      headers: _jsonHeaders(),
-      body: jsonEncode({
-        'phoneNumber': phoneNumber,
-        'code': code,
-      }),
-    ).timeout(_timeout);
+    final response = await http
+        .post(
+          _uri('/auth/verify-otp'),
+          headers: _jsonHeaders(),
+          body: jsonEncode({'phoneNumber': phoneNumber, 'code': code}),
+        )
+        .timeout(_timeout);
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to verify code');
     }
   }
 
-  Future<void> resendOtp({
-    required String phoneNumber,
-  }) async {
-    final response = await http.post(
-      _uri('/auth/resend-otp'),
-      headers: _jsonHeaders(),
-      body: jsonEncode({
-        'phoneNumber': phoneNumber,
-      }),
-    ).timeout(_timeout);
+  Future<void> resendOtp({required String phoneNumber}) async {
+    final response = await http
+        .post(
+          _uri('/auth/resend-otp'),
+          headers: _jsonHeaders(),
+          body: jsonEncode({'phoneNumber': phoneNumber}),
+        )
+        .timeout(_timeout);
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to resend code');
@@ -129,14 +131,13 @@ class ApiClient {
     required String phoneNumber,
     required String password,
   }) async {
-    final response = await http.post(
-      _uri('/auth/login'),
-      headers: _jsonHeaders(),
-      body: jsonEncode({
-        'phoneNumber': phoneNumber,
-        'password': password,
-      }),
-    ).timeout(_timeout);
+    final response = await http
+        .post(
+          _uri('/auth/login'),
+          headers: _jsonHeaders(),
+          body: jsonEncode({'phoneNumber': phoneNumber, 'password': password}),
+        )
+        .timeout(_timeout);
 
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to login');
@@ -150,55 +151,67 @@ class ApiClient {
   }
 
   Future<AppUser> fetchProfile(String token) async {
-    final response = await http.get(
-      _uri('/auth/me'),
-      headers: _jsonHeaders(token: token),
-    ).timeout(_timeout);
+    final response = await http
+        .get(_uri('/auth/me'), headers: _jsonHeaders(token: token))
+        .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to load profile');
     }
-    return AppUser.fromJson(Map<String, dynamic>.from(_decodeBody(response) as Map));
+    return AppUser.fromJson(
+      Map<String, dynamic>.from(_decodeBody(response) as Map),
+    );
   }
 
   Future<List<Vehicle>> fetchVehicles(String token) async {
-    final response = await http.get(
-      _uri('/vehicles'),
-      headers: _jsonHeaders(token: token),
-    ).timeout(_timeout);
+    final response = await http
+        .get(_uri('/vehicles'), headers: _jsonHeaders(token: token))
+        .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to load vehicles');
     }
     final body = _decodeBody(response) as List<dynamic>;
-    return body.map((item) => Vehicle.fromJson(Map<String, dynamic>.from(item as Map))).toList();
+    return body
+        .map((item) => Vehicle.fromJson(Map<String, dynamic>.from(item as Map)))
+        .toList();
   }
 
   Future<Vehicle> fetchVehicle(String token, String id) async {
-    final response = await http.get(
-      _uri('/vehicles/${Uri.encodeComponent(id)}'),
-      headers: _jsonHeaders(token: token),
-    ).timeout(_timeout);
+    final response = await http
+        .get(
+          _uri('/vehicles/${Uri.encodeComponent(id)}'),
+          headers: _jsonHeaders(token: token),
+        )
+        .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to load vehicle');
     }
-    return Vehicle.fromJson(Map<String, dynamic>.from(_decodeBody(response) as Map));
+    return Vehicle.fromJson(
+      Map<String, dynamic>.from(_decodeBody(response) as Map),
+    );
   }
 
   Future<Vehicle> fetchVehicleByQr(String token, String qrCode) async {
-    final response = await http.get(
-      _uri('/vehicles/qr/${Uri.encodeComponent(qrCode)}'),
-      headers: _jsonHeaders(token: token),
-    ).timeout(_timeout);
+    final response = await http
+        .get(
+          _uri('/vehicles/qr/${Uri.encodeComponent(qrCode)}'),
+          headers: _jsonHeaders(token: token),
+        )
+        .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to resolve QR code');
     }
-    return Vehicle.fromJson(Map<String, dynamic>.from(_decodeBody(response) as Map));
+    return Vehicle.fromJson(
+      Map<String, dynamic>.from(_decodeBody(response) as Map),
+    );
   }
 
   Future<Vehicle> reserveVehicle(String token, String id) async {
-    final response = await http.post(
-      _uri('/vehicles/${Uri.encodeComponent(id)}/reserve'),
-      headers: _jsonHeaders(token: token),
-    ).timeout(_timeout);
+    final response = await http
+        .post(
+          _uri('/vehicles/${Uri.encodeComponent(id)}/reserve'),
+          headers: _jsonHeaders(token: token),
+        )
+        .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to reserve vehicle');
     }
@@ -209,15 +222,62 @@ class ApiClient {
     return Vehicle.fromJson(vehicleJson);
   }
 
+  Future<void> requestPasswordReset(String email) async {
+    final response = await http
+        .post(
+          _uri('/auth/forgot-password'),
+          headers: _jsonHeaders(),
+          body: jsonEncode({'email': email}),
+        )
+        .timeout(_timeout);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwApiError(response, 'Unable to request password reset');
+    }
+  }
+
+  Future<void> resetPassword({
+    required String token,
+    required String password,
+  }) async {
+    final response = await http
+        .post(
+          _uri('/auth/reset-password'),
+          headers: _jsonHeaders(),
+          body: jsonEncode({'token': token, 'password': password}),
+        )
+        .timeout(_timeout);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwApiError(response, 'Unable to reset password');
+    }
+  }
+
+  Future<Vehicle> cancelReservation(String token, String id) async {
+    final response = await http
+        .post(
+          _uri('/vehicles/${Uri.encodeComponent(id)}/cancel-reservation'),
+          headers: _jsonHeaders(token: token),
+        )
+        .timeout(_timeout);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwApiError(response, 'Unable to cancel reservation');
+    }
+    final body = _decodeBody(response) as Map<String, dynamic>;
+    final vehicleJson = body['vehicle'] is Map
+        ? Map<String, dynamic>.from(body['vehicle'] as Map)
+        : body;
+    return Vehicle.fromJson(vehicleJson);
+  }
+
   Future<WalletInfo> fetchWallet(String token) async {
-    final response = await http.get(
-      _uri('/wallet'),
-      headers: _jsonHeaders(token: token),
-    ).timeout(_timeout);
+    final response = await http
+        .get(_uri('/wallet'), headers: _jsonHeaders(token: token))
+        .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to load wallet');
     }
-    return WalletInfo.fromJson(Map<String, dynamic>.from(_decodeBody(response) as Map));
+    return WalletInfo.fromJson(
+      Map<String, dynamic>.from(_decodeBody(response) as Map),
+    );
   }
 
   Future<WalletInfo> topUpWallet({
@@ -225,14 +285,13 @@ class ApiClient {
     required double amount,
     required String method,
   }) async {
-    final response = await http.post(
-      _uri('/wallet/top-up'),
-      headers: _jsonHeaders(token: token),
-      body: jsonEncode({
-        'amount': amount,
-        'method': method,
-      }),
-    ).timeout(_timeout);
+    final response = await http
+        .post(
+          _uri('/wallet/top-up'),
+          headers: _jsonHeaders(token: token),
+          body: jsonEncode({'amount': amount, 'method': method}),
+        )
+        .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to top up wallet');
     }
@@ -240,16 +299,19 @@ class ApiClient {
     return WalletInfo(
       balance: double.tryParse('${body['walletBalance']}') ?? 0,
       transactions: body['transaction'] is Map
-          ? [WalletTransaction.fromJson(Map<String, dynamic>.from(body['transaction'] as Map))]
+          ? [
+              WalletTransaction.fromJson(
+                Map<String, dynamic>.from(body['transaction'] as Map),
+              ),
+            ]
           : const [],
     );
   }
 
   Future<Rental?> fetchActiveRental(String token) async {
-    final response = await http.get(
-      _uri('/rentals/active'),
-      headers: _jsonHeaders(token: token),
-    ).timeout(_timeout);
+    final response = await http
+        .get(_uri('/rentals/active'), headers: _jsonHeaders(token: token))
+        .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to load active rental');
     }
@@ -260,15 +322,16 @@ class ApiClient {
   }
 
   Future<List<Rental>> fetchRentals(String token) async {
-    final response = await http.get(
-      _uri('/rentals/history'),
-      headers: _jsonHeaders(token: token),
-    ).timeout(_timeout);
+    final response = await http
+        .get(_uri('/rentals/history'), headers: _jsonHeaders(token: token))
+        .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to load rentals');
     }
     final body = _decodeBody(response) as List<dynamic>;
-    return body.map((item) => Rental.fromJson(Map<String, dynamic>.from(item as Map))).toList();
+    return body
+        .map((item) => Rental.fromJson(Map<String, dynamic>.from(item as Map)))
+        .toList();
   }
 
   Future<Rental> startRental({
@@ -277,15 +340,17 @@ class ApiClient {
     double? latitude,
     double? longitude,
   }) async {
-    final response = await http.post(
-      _uri('/rentals/start'),
-      headers: _jsonHeaders(token: token),
-      body: jsonEncode({
-        'vehicleId': vehicleId,
-        'latitude': ?latitude,
-        'longitude': ?longitude,
-      }),
-    ).timeout(_timeout);
+    final response = await http
+        .post(
+          _uri('/rentals/start'),
+          headers: _jsonHeaders(token: token),
+          body: jsonEncode({
+            'vehicleId': vehicleId,
+            'latitude': ?latitude,
+            'longitude': ?longitude,
+          }),
+        )
+        .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to start rental');
     }
@@ -295,20 +360,41 @@ class ApiClient {
     return Rental.fromJson(rentalJson);
   }
 
+  Future<RentalLocation> recordRentalLocation({
+    required String token,
+    required String rentalId,
+    required double latitude,
+    required double longitude,
+  }) async {
+    final response = await http
+        .post(
+          _uri('/rentals/${Uri.encodeComponent(rentalId)}/locations'),
+          headers: _jsonHeaders(token: token),
+          body: jsonEncode({'latitude': latitude, 'longitude': longitude}),
+        )
+        .timeout(_timeout);
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      _throwApiError(response, 'Unable to record location');
+    }
+    final body = _decodeBody(response) as Map<String, dynamic>;
+    return RentalLocation.fromJson(
+      Map<String, dynamic>.from(body['location'] as Map),
+    );
+  }
+
   Future<({Rental rental, double? walletBalance})> endRental({
     required String token,
     required String rentalId,
     double? latitude,
     double? longitude,
   }) async {
-    final response = await http.post(
-      _uri('/rentals/$rentalId/end'),
-      headers: _jsonHeaders(token: token),
-      body: jsonEncode({
-        'latitude': ?latitude,
-        'longitude': ?longitude,
-      }),
-    ).timeout(_timeout);
+    final response = await http
+        .post(
+          _uri('/rentals/$rentalId/end'),
+          headers: _jsonHeaders(token: token),
+          body: jsonEncode({'latitude': ?latitude, 'longitude': ?longitude}),
+        )
+        .timeout(_timeout);
     if (response.statusCode < 200 || response.statusCode >= 300) {
       _throwApiError(response, 'Unable to end rental');
     }

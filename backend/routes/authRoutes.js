@@ -11,7 +11,7 @@ const router = express.Router();
 // express.Router() crée un "mini-serveur" indépendant qu'on va
 // ensuite brancher sur le serveur principal dans server.js
 
-const { register, verifyOtp, resendOtp, login, getMe } = require('../controllers/authController');
+const { register, verifyOtp, resendOtp, login, getMe, requestPasswordReset, resetPassword } = require('../controllers/authController');
 const { verifyToken } = require('../middleware/authMiddleware');
 
 // Quand une requête POST arrive sur /api/auth/register,
@@ -26,6 +26,8 @@ router.post('/resend-otp', resendOtp);
 
 // POST /api/auth/login
 router.post('/login', login);
+router.post('/forgot-password', requestPasswordReset);
+router.post('/reset-password', resetPassword);
 
 // GET /api/auth/me
 router.get('/me', verifyToken, getMe);

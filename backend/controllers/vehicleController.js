@@ -140,4 +140,41 @@ async function reserveVehicle(req, res) {
     }
 }
 
-module.exports = { getAllVehicles, getVehicleById, getVehicleByQrCode, reserveVehicle };
+async function cancelReservation(req, res) {
+    const { id } = req.params;
+    const userId = req.user.id;
+    const client = await pool.connect();
+
+    try {
+        await client.query('BEGIN');
+        const result = await client.query('SELECT * FROM vehicles WHERE id = $1 FOR UPDATE', [id]);
+        const vehicle = result.rows[0];
+
+        if (!vehicle) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ message: 'Vehicule introuvable.' });
+        }
+        if (vehicle.status !== 'booked' || vehicle.booked_by_user_id !== userId) {
+            await client.query('ROLLBACK');
+            return res.status(403).json({ message: 'Seule votre reservation peut etre annulee.' });
+        }
+
+        const updated = await client.query(
+            `UPDATE vehicles
+             SET status = 'available', booked_by_user_id = NULL, booked_at = NULL
+             WHERE id = $1
+             RETURNING *`,
+            [id],
+        );
+        await client.query('COMMIT');
+        return res.status(200).json({ message: 'Reservation annulee.', vehicle: updated.rows[0] });
+    } catch (error) {
+        await client.query('ROLLBACK');
+        console.error(error);
+        return res.status(500).json({ message: "Erreur serveur lors de l'annulation." });
+    } finally {
+        client.release();
+    }
+}
+
+module.exports = { getAllVehicles, getVehicleById, getVehicleByQrCode, reserveVehicle, cancelReservation };

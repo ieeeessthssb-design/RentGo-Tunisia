@@ -7,26 +7,34 @@ const { getOtpProvider } = require('../config/otpProvider');
 const OTP_TTL_MS = 5 * 60 * 1000;
 const MAX_ATTEMPTS = 5;
 
-async function generateAndSendOtp(phone, db = pool) {
+async function generateAndSendOtp(recipient, db = pool) {
+    const phone = typeof recipient === 'string' ? recipient : recipient?.phone;
+    const email = typeof recipient === 'string' ? null : recipient?.email;
+    if (!phone) {
+        const error = new Error('Numéro de téléphone requis pour envoyer le code OTP.');
+        error.statusCode = 400;
+        throw error;
+    }
     const otp = crypto.randomInt(100000, 1000000).toString();
     const otpHash = await bcrypt.hash(otp, 10);
     const expiresAt = new Date(Date.now() + OTP_TTL_MS);
 
     await db.query(
-        `INSERT INTO otp_codes (phone_number, otp_hash, expires_at, attempts, code)
-         VALUES ($1, $2, $3, 0, NULL)
+        `INSERT INTO otp_codes (phone_number, email, otp_hash, expires_at, attempts, code)
+         VALUES ($1, $2, $3, $4, 0, NULL)
          ON CONFLICT (phone_number) DO UPDATE
-         SET otp_hash = EXCLUDED.otp_hash,
+         SET email = EXCLUDED.email,
+             otp_hash = EXCLUDED.otp_hash,
              expires_at = EXCLUDED.expires_at,
              attempts = 0,
              code = NULL,
              created_at = NOW()`,
-        [phone, otpHash, expiresAt],
+        [phone, email, otpHash, expiresAt],
     );
 
     try {
         const provider = getOtpProvider();
-        await provider.send(phone, otp);
+        await provider.send({ phone, email }, otp);
         return { expiresAt, deliveryMode: provider.type };
     } catch (error) {
         // No invalid OTP must remain after a failed delivery.

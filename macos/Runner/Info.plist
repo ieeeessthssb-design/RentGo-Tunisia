@@ -26,6 +26,8 @@
 	<string>$(PRODUCT_COPYRIGHT)</string>
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>RentGo uses your location while a rental is active to record your trip.</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

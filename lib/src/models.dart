@@ -75,12 +75,15 @@ class AppUser {
       id: _pickString(json, ['id']),
       fullName: _pickString(json, ['fullName', 'full_name']),
       phoneNumber: _pickString(json, ['phoneNumber', 'phone_number']),
-      role: _pickString(json, ['role']) == '' ? 'user' : _pickString(json, ['role']),
+      role: _pickString(json, ['role']) == ''
+          ? 'user'
+          : _pickString(json, ['role']),
       cin: json['cin']?.toString(),
       email: json['email']?.toString(),
       isVerified: json['isVerified'] ?? json['is_verified'],
       isSuspended: json['isSuspended'] ?? json['is_suspended'],
-      walletBalance: _asDouble(json['walletBalance'] ?? json['wallet_balance']) ?? 0,
+      walletBalance:
+          _asDouble(json['walletBalance'] ?? json['wallet_balance']) ?? 0,
       createdAt: _asDateTime(json['createdAt'] ?? json['created_at']),
     );
   }
@@ -124,7 +127,8 @@ class Vehicle {
   bool get isBooked => status.trim().toLowerCase() == 'booked';
 
   bool isReservedBy(String? userId) {
-    if (userId == null || userId.isEmpty || bookedByUserId == null) return false;
+    if (userId == null || userId.isEmpty || bookedByUserId == null)
+      return false;
     return isBooked && bookedByUserId == userId;
   }
 
@@ -153,9 +157,12 @@ class Vehicle {
       batteryLevel: _asInt(json['battery_level'] ?? json['batteryLevel']) ?? 0,
       latitude: _asDouble(json['latitude']) ?? 0,
       longitude: _asDouble(json['longitude']) ?? 0,
-      pricePerMinute: _asDouble(json['price_per_minute'] ?? json['pricePerMinute']) ?? 0,
+      pricePerMinute:
+          _asDouble(json['price_per_minute'] ?? json['pricePerMinute']) ?? 0,
       qrCode: json['qr_code']?.toString() ?? json['qrCode']?.toString(),
-      bookedByUserId: json['booked_by_user_id']?.toString() ?? json['bookedByUserId']?.toString(),
+      bookedByUserId:
+          json['booked_by_user_id']?.toString() ??
+          json['bookedByUserId']?.toString(),
       createdAt: _asDateTime(json['created_at'] ?? json['createdAt']),
     );
   }
@@ -208,9 +215,13 @@ class WalletInfo {
       balance: _asDouble(json['walletBalance'] ?? json['wallet_balance']) ?? 0,
       transactions: rawTransactions is List
           ? rawTransactions
-              .whereType<Map>()
-              .map((item) => WalletTransaction.fromJson(Map<String, dynamic>.from(item)))
-              .toList()
+                .whereType<Map>()
+                .map(
+                  (item) => WalletTransaction.fromJson(
+                    Map<String, dynamic>.from(item),
+                  ),
+                )
+                .toList()
           : const [],
     );
   }
@@ -235,6 +246,7 @@ class Rental {
     this.vehicleLatitude,
     this.vehicleLongitude,
     this.pricePerMinute,
+    this.locationTrack = const [],
   });
 
   final String id;
@@ -254,6 +266,7 @@ class Rental {
   final double? vehicleLatitude;
   final double? vehicleLongitude;
   final double? pricePerMinute;
+  final List<RentalLocation> locationTrack;
 
   bool get isOngoing => status == 'ongoing';
 
@@ -273,16 +286,56 @@ class Rental {
       startTime: _asDateTime(json['start_time'] ?? json['startTime']),
       endTime: _asDateTime(json['end_time'] ?? json['endTime']),
       startLatitude: _asDouble(json['start_latitude'] ?? json['startLatitude']),
-      startLongitude: _asDouble(json['start_longitude'] ?? json['startLongitude']),
+      startLongitude: _asDouble(
+        json['start_longitude'] ?? json['startLongitude'],
+      ),
       endLatitude: _asDouble(json['end_latitude'] ?? json['endLatitude']),
       endLongitude: _asDouble(json['end_longitude'] ?? json['endLongitude']),
-      durationMinutes: _asInt(json['duration_minutes'] ?? json['durationMinutes']),
+      durationMinutes: _asInt(
+        json['duration_minutes'] ?? json['durationMinutes'],
+      ),
       totalPrice: _asDouble(json['total_price'] ?? json['totalPrice']),
-      vehicleType: json['vehicle_type']?.toString() ?? json['vehicleType']?.toString(),
+      vehicleType:
+          json['vehicle_type']?.toString() ?? json['vehicleType']?.toString(),
       batteryLevel: _asInt(json['battery_level'] ?? json['batteryLevel']),
-      vehicleLatitude: _asDouble(json['vehicle_latitude'] ?? json['vehicleLatitude']),
-      vehicleLongitude: _asDouble(json['vehicle_longitude'] ?? json['vehicleLongitude']),
-      pricePerMinute: _asDouble(json['price_per_minute'] ?? json['pricePerMinute']),
+      vehicleLatitude: _asDouble(
+        json['vehicle_latitude'] ?? json['vehicleLatitude'],
+      ),
+      vehicleLongitude: _asDouble(
+        json['vehicle_longitude'] ?? json['vehicleLongitude'],
+      ),
+      pricePerMinute: _asDouble(
+        json['price_per_minute'] ?? json['pricePerMinute'],
+      ),
+      locationTrack: (json['location_track'] ?? json['locationTrack']) is List
+          ? ((json['location_track'] ?? json['locationTrack']) as List)
+                .whereType<Map>()
+                .map(
+                  (item) =>
+                      RentalLocation.fromJson(Map<String, dynamic>.from(item)),
+                )
+                .toList()
+          : const [],
+    );
+  }
+}
+
+class RentalLocation {
+  const RentalLocation({
+    required this.latitude,
+    required this.longitude,
+    this.recordedAt,
+  });
+
+  final double latitude;
+  final double longitude;
+  final DateTime? recordedAt;
+
+  factory RentalLocation.fromJson(Map<String, dynamic> json) {
+    return RentalLocation(
+      latitude: _asDouble(json['latitude']) ?? 0,
+      longitude: _asDouble(json['longitude']) ?? 0,
+      recordedAt: _asDateTime(json['recorded_at'] ?? json['recordedAt']),
     );
   }
 }

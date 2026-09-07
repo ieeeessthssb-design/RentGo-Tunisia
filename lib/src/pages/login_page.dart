@@ -4,6 +4,7 @@ import '../app.dart';
 import '../models.dart';
 import '../ui.dart';
 import 'register_page.dart';
+import 'forgot_password_page.dart';
 import 'shell_page.dart';
 
 class LoginPage extends StatefulWidget {
@@ -16,7 +17,9 @@ class LoginPage extends StatefulWidget {
 }
 
 class _LoginPageState extends State<LoginPage> {
-  late final TextEditingController _phoneController = TextEditingController(text: widget.initialPhoneNumber ?? '');
+  late final TextEditingController _phoneController = TextEditingController(
+    text: widget.initialPhoneNumber ?? '',
+  );
   final TextEditingController _passwordController = TextEditingController();
   bool _obscure = true;
   bool _busy = false;
@@ -33,7 +36,9 @@ class _LoginPageState extends State<LoginPage> {
     final password = _passwordController.text;
     if (phone.isEmpty || password.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Phone number and password are required.')),
+        const SnackBar(
+          content: Text('Phone number and password are required.'),
+        ),
       );
       return;
     }
@@ -54,10 +59,14 @@ class _LoginPageState extends State<LoginPage> {
       );
     } on ApiException catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(e.message)));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(e.message)));
     } catch (e) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Login failed: $e')));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('Login failed: $e')));
     } finally {
       if (mounted) {
         setState(() => _busy = false);
@@ -75,11 +84,16 @@ class _LoginPageState extends State<LoginPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text('Welcome back', style: Theme.of(context).textTheme.headlineMedium),
+              Text(
+                'Welcome back',
+                style: Theme.of(context).textTheme.headlineMedium,
+              ),
               const SizedBox(height: 8),
               Text(
                 'Login to continue your trip and manage your rentals.',
-                style: Theme.of(context).textTheme.bodyLarge?.copyWith(color: kRentGoText.withValues(alpha: 0.65)),
+                style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                  color: kRentGoText.withValues(alpha: 0.65),
+                ),
               ),
               const SizedBox(height: 28),
               AppPanel(
@@ -98,8 +112,22 @@ class _LoginPageState extends State<LoginPage> {
                       label: 'Password',
                       obscureText: _obscure,
                       prefixIcon: Icons.lock_rounded,
-                      suffixIcon: _obscure ? Icons.visibility_rounded : Icons.visibility_off_rounded,
-                      onSuffixPressed: () => setState(() => _obscure = !_obscure),
+                      suffixIcon: _obscure
+                          ? Icons.visibility_rounded
+                          : Icons.visibility_off_rounded,
+                      onSuffixPressed: () =>
+                          setState(() => _obscure = !_obscure),
+                    ),
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: TextButton(
+                        onPressed: () => Navigator.of(context).push(
+                          MaterialPageRoute(
+                            builder: (_) => const ForgotPasswordPage(),
+                          ),
+                        ),
+                        child: const Text('Forgot password?'),
+                      ),
                     ),
                     const SizedBox(height: 20),
                     AppButton(
@@ -116,7 +144,10 @@ class _LoginPageState extends State<LoginPage> {
               Row(
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
-                  Text('No account yet?', style: Theme.of(context).textTheme.bodyMedium),
+                  Text(
+                    'No account yet?',
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
                   TextButton(
                     onPressed: () {
                       Navigator.of(context).push(

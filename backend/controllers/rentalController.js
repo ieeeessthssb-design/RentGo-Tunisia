@@ -136,8 +136,8 @@ async function endRental(req, res) {
 
         // On récupère la location en cours
         const rentalResult = await client.query(
-            'SELECT * FROM rentals WHERE id = $1 AND status = $2',
-            [id, 'ongoing']
+            'SELECT * FROM rentals WHERE id = $1 AND user_id = $2 AND status = $3',
+            [id, req.user.id, 'ongoing']
         );
 
         if (rentalResult.rows.length === 0) {
@@ -240,6 +240,44 @@ async function endRental(req, res) {
     }
 }
 
+async function recordLocation(req, res) {
+    const { id } = req.params;
+    const { latitude, longitude } = req.body;
+    const userId = req.user.id;
+
+    if (!Number.isFinite(Number(latitude)) || !Number.isFinite(Number(longitude))) {
+        return res.status(400).json({ message: 'Coordonnees de position invalides.' });
+    }
+
+    try {
+        const rentalResult = await pool.query(
+            `SELECT id, vehicle_id
+             FROM rentals
+             WHERE id = $1 AND user_id = $2 AND status = 'ongoing'`,
+            [id, userId],
+        );
+        const rental = rentalResult.rows[0];
+        if (!rental) {
+            return res.status(404).json({ message: 'Location en cours introuvable.' });
+        }
+
+        const locationResult = await pool.query(
+            `INSERT INTO rental_locations (rental_id, latitude, longitude)
+             VALUES ($1, $2, $3)
+             RETURNING latitude, longitude, recorded_at`,
+            [id, Number(latitude), Number(longitude)],
+        );
+        await pool.query(
+            'UPDATE vehicles SET latitude = $1, longitude = $2 WHERE id = $3',
+            [Number(latitude), Number(longitude), rental.vehicle_id],
+        );
+        return res.status(201).json({ location: locationResult.rows[0] });
+    } catch (error) {
+        console.error(error);
+        return res.status(500).json({ message: "Erreur serveur lors de l'enregistrement de la position." });
+    }
+}
+
 // --------------------------------------------------------------
 // GET /api/rentals/active — Location en cours de l'utilisateur connecté
 // --------------------------------------------------------------
@@ -249,7 +287,16 @@ async function getActiveRental(req, res) {
     try {
         const result = await pool.query(
             `SELECT r.*, v.type AS vehicle_type, v.battery_level, v.latitude AS vehicle_latitude,
-                    v.longitude AS vehicle_longitude, v.price_per_minute
+                    v.longitude AS vehicle_longitude, v.price_per_minute,
+                    COALESCE((
+                        SELECT json_agg(json_build_object(
+                            'latitude', rl.latitude,
+                            'longitude', rl.longitude,
+                            'recordedAt', rl.recorded_at
+                        ) ORDER BY rl.recorded_at)
+                        FROM rental_locations rl
+                        WHERE rl.rental_id = r.id
+                    ), '[]'::json) AS location_track
              FROM rentals r
              JOIN vehicles v ON r.vehicle_id = v.id
              WHERE r.user_id = $1 AND r.status = 'ongoing'
@@ -292,4 +339,4 @@ async function getMyRentals(req, res) {
     }
 }
 
-module.exports = { startRental, endRental, getMyRentals, getActiveRental };
+module.exports = { startRental, endRental, recordLocation, getMyRentals, getActiveRental };

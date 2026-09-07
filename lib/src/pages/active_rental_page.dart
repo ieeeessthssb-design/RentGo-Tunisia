@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:google_maps_flutter/google_maps_flutter.dart';
 
 import '../app.dart';
@@ -22,8 +24,12 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
   late Future<Rental?> _future;
   Rental? _rental;
   Timer? _timer;
+  StreamSubscription<Position>? _locationSubscription;
+  final List<RentalLocation> _locationTrack = [];
   bool _initialized = false;
   bool _paused = false;
+  bool _sendingLocation = false;
+  String? _trackingMessage;
 
   @override
   void didChangeDependencies() {
@@ -39,18 +45,105 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
   }
 
   Future<Rental?> _load() async {
-    if (_rental != null) return _rental;
-    final scope = AppScope.of(context);
-    final token = scope.session.token;
-    if (token == null) throw ApiException('Login required.');
-    final rental = await scope.api.fetchActiveRental(token);
+    final rental = _rental ?? await _fetchActiveRental();
     _rental = rental;
+    if (rental != null) {
+      _locationTrack
+        ..clear()
+        ..addAll(rental.locationTrack);
+      unawaited(_startLocationTracking(rental));
+    }
     return rental;
+  }
+
+  Future<Rental?> _fetchActiveRental() async {
+    final token = AppScope.of(context).session.token;
+    if (token == null) throw ApiException('Login required.');
+    return AppScope.of(context).api.fetchActiveRental(token);
+  }
+
+  Future<void> _startLocationTracking(Rental rental) async {
+    if (_locationSubscription != null) return;
+    if (!await Geolocator.isLocationServiceEnabled()) {
+      if (mounted)
+        setState(
+          () => _trackingMessage =
+              'Activez la localisation pour enregistrer le trajet.',
+        );
+      return;
+    }
+
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+    if (permission == LocationPermission.denied ||
+        permission == LocationPermission.deniedForever) {
+      if (mounted)
+        setState(
+          () => _trackingMessage =
+              'Autorisez la localisation pour enregistrer le trajet.',
+        );
+      return;
+    }
+
+    if (mounted) setState(() => _trackingMessage = null);
+    _locationSubscription =
+        Geolocator.getPositionStream(
+          locationSettings: const LocationSettings(
+            accuracy: LocationAccuracy.high,
+            distanceFilter: 10,
+          ),
+        ).listen(
+          (position) => _recordPosition(rental, position),
+          onError: (_) {
+            if (mounted)
+              setState(
+                () =>
+                    _trackingMessage = 'Position temporairement indisponible.',
+              );
+          },
+        );
+
+    try {
+      final position = await Geolocator.getCurrentPosition();
+      await _recordPosition(rental, position);
+    } catch (_) {
+      // The stream may still provide a later position.
+    }
+  }
+
+  Future<void> _recordPosition(Rental rental, Position position) async {
+    if (_sendingLocation || _paused) return;
+    final token = AppScope.of(context).session.token;
+    if (token == null) return;
+    _sendingLocation = true;
+    try {
+      final location = await AppScope.of(context).api.recordRentalLocation(
+        token: token,
+        rentalId: rental.id,
+        latitude: position.latitude,
+        longitude: position.longitude,
+      );
+      if (!mounted) return;
+      setState(() {
+        _locationTrack.add(location);
+        _trackingMessage = null;
+      });
+    } catch (_) {
+      if (mounted)
+        setState(
+          () => _trackingMessage = 'Impossible d’enregistrer cette position.',
+        );
+    } finally {
+      _sendingLocation = false;
+    }
   }
 
   @override
   void dispose() {
     _timer?.cancel();
+    _locationSubscription?.cancel();
     super.dispose();
   }
 
@@ -104,14 +197,19 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
             rental.startLatitude ?? 35.82539,
             rental.startLongitude ?? 10.63699,
           );
-          final routeEnd = LatLng(
-            rental.vehicleLatitude ?? (routeStart.latitude + 0.004),
-            rental.vehicleLongitude ?? (routeStart.longitude + 0.003),
-          );
-          final routeMid = LatLng(
-            (routeStart.latitude + routeEnd.latitude) / 2 + 0.002,
-            (routeStart.longitude + routeEnd.longitude) / 2 - 0.002,
-          );
+          final routePoints = [
+            routeStart,
+            ..._locationTrack.map(
+              (point) => LatLng(point.latitude, point.longitude),
+            ),
+          ];
+          final currentPosition = routePoints.length > 1
+              ? routePoints.last
+              : LatLng(
+                  rental.vehicleLatitude ?? routeStart.latitude,
+                  rental.vehicleLongitude ?? routeStart.longitude,
+                );
+          final distanceKm = _distanceKm(routePoints);
 
           return ListView(
             padding: EdgeInsets.zero,
@@ -180,17 +278,19 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
                     height: 280,
                     child: RentGoGoogleMap(
                       initialCamera: CameraPosition(
-                        target: routeMid,
+                        target: currentPosition,
                         zoom: 14.3,
                       ),
-                      polylines: {
-                        Polyline(
-                          polylineId: const PolylineId('ride-route'),
-                          points: [routeStart, routeMid, routeEnd],
-                          color: const Color(0xFFFF982F),
-                          width: 5,
-                        ),
-                      },
+                      polylines: routePoints.length < 2
+                          ? const {}
+                          : {
+                              Polyline(
+                                polylineId: const PolylineId('ride-route'),
+                                points: routePoints,
+                                color: const Color(0xFFFF982F),
+                                width: 5,
+                              ),
+                            },
                       markers: {
                         Marker(
                           markerId: const MarkerId('ride-start'),
@@ -201,19 +301,11 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
                           ),
                         ),
                         Marker(
-                          markerId: const MarkerId('ride-mid'),
-                          position: routeMid,
-                          icon: BitmapDescriptor.defaultMarkerWithHue(
-                            BitmapDescriptor.hueAzure,
+                          markerId: MarkerId(
+                            '${rental.vehicleType == 'bike' ? 'bike' : 'scooter'}-active',
                           ),
-                        ),
-                        Marker(
-                          markerId: const MarkerId('ride-end'),
-                          position: routeEnd,
-                          infoWindow: const InfoWindow(title: 'Position'),
-                          icon: BitmapDescriptor.defaultMarkerWithHue(
-                            BitmapDescriptor.hueOrange,
-                          ),
+                          position: currentPosition,
+                          infoWindow: const InfoWindow(title: 'Votre position'),
                         ),
                       },
                     ),
@@ -233,7 +325,8 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
                     _RideStatTile(
                       icon: Icons.route_rounded,
                       label: 'Distance',
-                      value: '2,4 km',
+                      value:
+                          '${distanceKm.toStringAsFixed(1).replaceAll('.', ',')} km',
                     ),
                     const SizedBox(width: 14),
                     _RideStatTile(
@@ -245,6 +338,17 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
                 ),
               ),
               const SizedBox(height: 120),
+              if (_trackingMessage != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 0, 20, 14),
+                  child: Text(
+                    _trackingMessage!,
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: kRentGoText.withValues(alpha: 0.62),
+                    ),
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: OutlinedButton(
@@ -297,6 +401,26 @@ class _ActiveRentalPageState extends State<ActiveRentalPage> {
       ),
     );
   }
+
+  double _distanceKm(List<LatLng> points) {
+    if (points.length < 2) return 0;
+    var meters = 0.0;
+    for (var index = 1; index < points.length; index++) {
+      final previous = points[index - 1];
+      final current = points[index];
+      final dLat = _toRadians(current.latitude - previous.latitude);
+      final dLng = _toRadians(current.longitude - previous.longitude);
+      final a =
+          math.pow(math.sin(dLat / 2), 2) +
+          math.cos(_toRadians(previous.latitude)) *
+              math.cos(_toRadians(current.latitude)) *
+              math.pow(math.sin(dLng / 2), 2);
+      meters += 12742000 * math.asin(math.sqrt(a));
+    }
+    return meters / 1000;
+  }
+
+  double _toRadians(double degrees) => degrees * math.pi / 180;
 }
 
 class _RideMetricCard extends StatelessWidget {

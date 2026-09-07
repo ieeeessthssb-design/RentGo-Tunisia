@@ -5,7 +5,7 @@
 const express = require('express');
 const router = express.Router();
 
-const { startRental, endRental, getMyRentals, getActiveRental } = require('../controllers/rentalController');
+const { startRental, endRental, recordLocation, getMyRentals, getActiveRental } = require('../controllers/rentalController');
 const { verifyToken } = require('../middleware/authMiddleware');
 
 // Toutes les routes ci-dessous nécessitent d'être connecté (verifyToken)
@@ -15,6 +15,7 @@ router.post('/start', verifyToken, startRental);
 
 // POST /api/rentals/:id/end — terminer une location en cours
 router.post('/:id/end', verifyToken, endRental);
+router.post('/:id/locations', verifyToken, recordLocation);
 
 // GET /api/rentals/active — location en cours de l'utilisateur connecté
 router.get('/active', verifyToken, getActiveRental);

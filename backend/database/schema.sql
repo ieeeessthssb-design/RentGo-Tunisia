@@ -129,6 +129,22 @@ CREATE TABLE rentals (
     created_at      TIMESTAMP DEFAULT NOW()
 );
 
+CREATE TABLE rental_locations (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    rental_id       UUID NOT NULL REFERENCES rentals(id) ON DELETE CASCADE,
+    latitude        DECIMAL(10, 8) NOT NULL,
+    longitude       DECIMAL(11, 8) NOT NULL,
+    recorded_at     TIMESTAMP DEFAULT NOW()
+);
+
+CREATE TABLE password_reset_tokens (
+    id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id         UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash      CHAR(64) UNIQUE NOT NULL,
+    expires_at      TIMESTAMPTZ NOT NULL,
+    used_at         TIMESTAMPTZ
+);
+
 -- ------------------------------------------------------------
 -- TABLE 5 : payments (paiements simulés)
 -- ------------------------------------------------------------

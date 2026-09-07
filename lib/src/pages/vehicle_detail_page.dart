@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../app.dart';
@@ -27,16 +28,18 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
       AppScope.of(context).session.user?.hasWalletFunds ?? false;
 
   Future<void> _openWallet() async {
-    await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const WalletPage()),
-    );
+    await Navigator.of(
+      context,
+    ).push(MaterialPageRoute(builder: (_) => const WalletPage()));
     if (mounted) setState(() {});
   }
 
   Future<void> _requireWallet() async {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(
-        content: Text('Rechargez votre wallet (solde 0 TND) avant de reserver ou demarrer.'),
+        content: Text(
+          'Rechargez votre wallet (solde 0 TND) avant de reserver ou demarrer.',
+        ),
       ),
     );
     await _openWallet();
@@ -56,7 +59,11 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
 
     if (!_vehicle.canStartRide(userId)) {
       messenger.showSnackBar(
-        SnackBar(content: Text('Ce vehicule est ${statusLabel(_vehicle.status).toLowerCase()}.')),
+        SnackBar(
+          content: Text(
+            'Ce vehicule est ${statusLabel(_vehicle.status).toLowerCase()}.',
+          ),
+        ),
       );
       return;
     }
@@ -65,12 +72,13 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
     var openedRidePage = false;
     try {
       if (token == null) throw ApiException('Login required.');
+      final position = await _currentPosition();
 
       final rental = await scope.api.startRental(
         token: token,
         vehicleId: _vehicle.id,
-        latitude: _vehicle.latitude,
-        longitude: _vehicle.longitude,
+        latitude: position?.latitude ?? _vehicle.latitude,
+        longitude: position?.longitude ?? _vehicle.longitude,
       );
 
       if (!mounted) return;
@@ -96,39 +104,121 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
     }
   }
 
-  Future<void> _reserveVehicle() async {
+  Future<Position?> _currentPosition() async {
+    if (!await Geolocator.isLocationServiceEnabled()) return null;
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+    if (permission == LocationPermission.denied ||
+        permission == LocationPermission.deniedForever) {
+      return null;
+    }
+    try {
+      return await Geolocator.getCurrentPosition();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<bool> _reserveVehicle() async {
     final scope = AppScope.of(context);
     final token = scope.session.token;
     final messenger = ScaffoldMessenger.of(context);
 
     if (!_hasWalletFunds) {
       await _requireWallet();
-      return;
+      return false;
     }
 
     if (!_vehicle.isAvailable) {
       messenger.showSnackBar(
-        SnackBar(content: Text('Ce vehicule est ${statusLabel(_vehicle.status).toLowerCase()}.')),
+        SnackBar(
+          content: Text(
+            'Ce vehicule est ${statusLabel(_vehicle.status).toLowerCase()}.',
+          ),
+        ),
       );
-      return;
+      return false;
     }
 
     setState(() => _reserving = true);
     try {
       if (token == null) throw ApiException('Login required.');
       final reserved = await scope.api.reserveVehicle(token, _vehicle.id);
-      if (!mounted) return;
+      if (!mounted) return false;
       setState(() => _vehicle = reserved);
       messenger.showSnackBar(
-        const SnackBar(content: Text('Vehicule reserve. Il apparait comme booked.')),
+        const SnackBar(
+          content: Text('Vehicule reserve. Il apparait comme booked.'),
+        ),
       );
+      return true;
     } on ApiException catch (e) {
-      if (!mounted) return;
+      if (!mounted) return false;
       messenger.showSnackBar(SnackBar(content: Text(e.message)));
       if (e.statusCode == 402) await _openWallet();
     } catch (e) {
+      if (!mounted) return false;
+      messenger.showSnackBar(
+        SnackBar(content: Text('Reservation impossible: $e')),
+      );
+    } finally {
+      if (mounted) setState(() => _reserving = false);
+    }
+    return false;
+  }
+
+  Future<void> _openReservationForm() async {
+    if (!_vehicle.isAvailable || _reserving) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) =>
+          _ReservationFormSheet(vehicle: _vehicle, onConfirm: _reserveVehicle),
+    );
+  }
+
+  Future<void> _cancelReservation() async {
+    final scope = AppScope.of(context);
+    final token = scope.session.token;
+    if (token == null) return;
+
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Annuler la reservation ?'),
+        content: const Text(
+          'Le vehicule redeviendra disponible pour les autres utilisateurs.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Garder'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Annuler'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() => _reserving = true);
+    try {
+      final updated = await scope.api.cancelReservation(token, _vehicle.id);
       if (!mounted) return;
-      messenger.showSnackBar(SnackBar(content: Text('Reservation impossible: $e')));
+      setState(() => _vehicle = updated);
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Reservation annulee.')));
+    } on ApiException catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(e.message)));
     } finally {
       if (mounted) setState(() => _reserving = false);
     }
@@ -136,9 +226,9 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
 
   void _ringVehicle() {
     // TODO: remplacer par scope.api.ringVehicle(widget.vehicle.id) une fois l'endpoint dispo.
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Le vehicule sonne...')),
-    );
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(const SnackBar(content: Text('Le vehicule sonne...')));
   }
 
   Future<void> _reportIssue() async {
@@ -313,8 +403,18 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
                   Expanded(
                     child: _DetailAction(
                       icon: Icons.schedule_rounded,
-                      label: _reserving ? '...' : 'Reserve',
-                      onPressed: vehicle.isAvailable && !_reserving ? _reserveVehicle : null,
+                      label: _reserving
+                          ? '...'
+                          : (vehicle.isReservedBy(userId)
+                                ? 'Annuler'
+                                : 'Reserve'),
+                      onPressed: _reserving
+                          ? null
+                          : (vehicle.isReservedBy(userId)
+                                ? _cancelReservation
+                                : (vehicle.isAvailable
+                                      ? _openReservationForm
+                                      : null)),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -341,16 +441,18 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
             offset: const Offset(0, -2),
             child: Padding(
               padding: const EdgeInsets.symmetric(horizontal: 20),
-              child:               AppButton(
+              child: AppButton(
                 label: _hasWalletFunds ? 'Start ride' : 'Recharger le wallet',
-                icon: _hasWalletFunds ? Icons.play_arrow_rounded : Icons.account_balance_wallet_rounded,
+                icon: _hasWalletFunds
+                    ? Icons.play_arrow_rounded
+                    : Icons.account_balance_wallet_rounded,
                 expanded: true,
                 isBusy: _busy,
                 onPressed: _busy
                     ? null
                     : (_hasWalletFunds
-                        ? (canStart ? _startRide : null)
-                        : _openWallet),
+                          ? (canStart ? _startRide : null)
+                          : _openWallet),
               ),
             ),
           ),
@@ -382,6 +484,134 @@ class _VehicleDetailPageState extends State<VehicleDetailPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class _ReservationFormSheet extends StatefulWidget {
+  const _ReservationFormSheet({required this.vehicle, required this.onConfirm});
+
+  final Vehicle vehicle;
+  final Future<bool> Function() onConfirm;
+
+  @override
+  State<_ReservationFormSheet> createState() => _ReservationFormSheetState();
+}
+
+class _ReservationFormSheetState extends State<_ReservationFormSheet> {
+  final _formKey = GlobalKey<FormState>();
+  bool _accepted = false;
+  bool _submitting = false;
+
+  Future<void> _submit() async {
+    if (!_formKey.currentState!.validate() || !_accepted) return;
+    setState(() => _submitting = true);
+    final didReserve = await widget.onConfirm();
+    if (!mounted) return;
+    setState(() => _submitting = false);
+    if (didReserve) Navigator.of(context).pop();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final vehicle = widget.vehicle;
+    return SafeArea(
+      child: Padding(
+        padding: EdgeInsets.fromLTRB(
+          24,
+          8,
+          24,
+          24 + MediaQuery.viewInsetsOf(context).bottom,
+        ),
+        child: Form(
+          key: _formKey,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Reserver ce vehicule',
+                style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.w900,
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                'La reservation est immediate et bloque ce vehicule pour votre compte.',
+                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                  color: kRentGoText.withValues(alpha: 0.62),
+                ),
+              ),
+              const SizedBox(height: 20),
+              AppPanel(
+                margin: EdgeInsets.zero,
+                child: Row(
+                  children: [
+                    CircleAvatar(
+                      backgroundColor: const Color(0xFFE7FAF7),
+                      child: Icon(
+                        vehicle.isBike
+                            ? Icons.pedal_bike_rounded
+                            : Icons.electric_scooter_rounded,
+                        color: kRentGoPrimary,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            vehicle.isBike
+                                ? 'Velo electrique'
+                                : 'Trottinette electrique',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          Text(
+                            '${vehicle.batteryLevel}% batterie · ${vehicle.pricePerMinute.toStringAsFixed(3)} TND/min',
+                            style: Theme.of(context).textTheme.bodySmall
+                                ?.copyWith(
+                                  color: kRentGoText.withValues(alpha: 0.62),
+                                ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 14),
+              CheckboxListTile(
+                value: _accepted,
+                contentPadding: EdgeInsets.zero,
+                controlAffinity: ListTileControlAffinity.leading,
+                title: const Text(
+                  'Je confirme reserver ce vehicule maintenant.',
+                ),
+                onChanged: _submitting
+                    ? null
+                    : (value) => setState(() => _accepted = value ?? false),
+              ),
+              if (!_accepted)
+                const Padding(
+                  padding: EdgeInsets.only(left: 12),
+                  child: Text(
+                    'Confirmez la reservation pour continuer.',
+                    style: TextStyle(color: Color(0xFFC2410C)),
+                  ),
+                ),
+              const SizedBox(height: 18),
+              AppButton(
+                label: 'Confirmer la reservation',
+                icon: Icons.event_available_rounded,
+                expanded: true,
+                isBusy: _submitting,
+                onPressed: _submitting ? null : _submit,
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }

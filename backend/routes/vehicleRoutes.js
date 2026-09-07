@@ -5,7 +5,7 @@
 const express = require('express');
 const router = express.Router();
 
-const { getAllVehicles, getVehicleById, getVehicleByQrCode, reserveVehicle } = require('../controllers/vehicleController');
+const { getAllVehicles, getVehicleById, getVehicleByQrCode, reserveVehicle, cancelReservation } = require('../controllers/vehicleController');
 const { verifyToken } = require('../middleware/authMiddleware');
 
 // GET /api/vehicles — liste des véhicules disponibles (pour la carte)
@@ -22,5 +22,6 @@ router.get('/:id', verifyToken, getVehicleById);
 
 // POST /api/vehicles/:id/reserve — réserver un véhicule (statut booked)
 router.post('/:id/reserve', verifyToken, reserveVehicle);
+router.post('/:id/cancel-reservation', verifyToken, cancelReservation);
 
 module.exports = router;

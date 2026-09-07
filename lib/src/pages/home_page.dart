@@ -534,6 +534,11 @@ class _SousseFleetMap extends StatefulWidget {
 
 class _SousseFleetMapState extends State<_SousseFleetMap> {
   static const _places = PlacesService();
+  static const _parkings = [
+    _ParkingLocation('Parking Corniche', 35.8282, 10.6387, 3),
+    _ParkingLocation('Parking Boujaafar', 35.8241, 10.6348, 4),
+    _ParkingLocation('Parking Hammam Sousse', 35.8356, 10.6248, 6),
+  ];
 
   final TextEditingController _searchController = TextEditingController();
   Timer? _searchDebounce;
@@ -624,7 +629,10 @@ class _SousseFleetMapState extends State<_SousseFleetMap> {
     });
   }
 
-  Set<Marker> _markersFor(List<Vehicle> vehicles) {
+  Set<Marker> _markersFor(
+    List<Vehicle> vehicles, {
+    required bool showParkings,
+  }) {
     return {
       Marker(
         markerId: const MarkerId('sousse-center'),
@@ -633,9 +641,21 @@ class _SousseFleetMapState extends State<_SousseFleetMap> {
         icon: BitmapDescriptor.defaultMarkerWithHue(BitmapDescriptor.hueBlue),
       ),
       ?_placeMarker,
+      if (showParkings)
+        for (final parking in _parkings)
+          Marker(
+            markerId: MarkerId('parking-${parking.name}'),
+            position: LatLng(parking.latitude, parking.longitude),
+            infoWindow: InfoWindow(
+              title: parking.name,
+              snippet: '${parking.freeSpaces} places libres',
+            ),
+          ),
       for (final vehicle in vehicles)
         Marker(
-          markerId: MarkerId(vehicle.id),
+          markerId: MarkerId(
+            '${vehicle.isBike ? 'bike' : 'scooter'}-${vehicle.id}',
+          ),
           position: LatLng(vehicle.latitude, vehicle.longitude),
           onTap: () => widget.onVehicleTap(vehicle),
           infoWindow: InfoWindow(
@@ -664,6 +684,7 @@ class _SousseFleetMapState extends State<_SousseFleetMap> {
           if (_filter == 'bike') return vehicle.isBike;
           if (_filter == 'scooter') return !vehicle.isBike;
           if (_filter == 'charged') return vehicle.batteryLevel > 50;
+          if (_filter == 'parking') return false;
           return true;
         })
         .toList(growable: false);
@@ -675,6 +696,7 @@ class _SousseFleetMapState extends State<_SousseFleetMap> {
     final chargedCount = allPositioned
         .where((vehicle) => vehicle.batteryLevel > 50)
         .length;
+    final showParkings = _filter == 'all' || _filter == 'parking';
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(30),
@@ -686,7 +708,10 @@ class _SousseFleetMapState extends State<_SousseFleetMap> {
               child: RentGoGoogleMap(
                 initialCamera: _camera,
                 mapType: _mapType,
-                markers: _markersFor(positionedVehicles),
+                markers: _markersFor(
+                  positionedVehicles,
+                  showParkings: showParkings,
+                ),
               ),
             ),
             Positioned(
@@ -843,6 +868,12 @@ class _SousseFleetMapState extends State<_SousseFleetMap> {
                         onTap: () => setState(() => _filter = 'scooter'),
                       ),
                       _MapFilterChip(
+                        label: 'Parkings',
+                        count: _parkings.length,
+                        selected: _filter == 'parking',
+                        onTap: () => setState(() => _filter = 'parking'),
+                      ),
+                      _MapFilterChip(
                         label: 'Batterie > 50%',
                         count: chargedCount,
                         selected: _filter == 'charged',
@@ -904,6 +935,20 @@ class _SousseFleetMapState extends State<_SousseFleetMap> {
       ),
     );
   }
+}
+
+class _ParkingLocation {
+  const _ParkingLocation(
+    this.name,
+    this.latitude,
+    this.longitude,
+    this.freeSpaces,
+  );
+
+  final String name;
+  final double latitude;
+  final double longitude;
+  final int freeSpaces;
 }
 
 class _MapFilterChip extends StatelessWidget {

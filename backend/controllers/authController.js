@@ -13,6 +13,7 @@ const pool = require('../config/db');       // notre connexion PostgreSQL
 const bcrypt = require('bcrypt');           // pour hacher les mots de passe
 const jwt = require('jsonwebtoken');        // pour générer les tokens de session
 const { generateAndSendOtp, verifyOtp: verifyOtpCode } = require('../services/otpService');
+const { buildResetLink, createResetToken, sendPasswordResetEmail } = require('../services/passwordResetService');
 const JWT_SECRET = process.env.JWT_SECRET || 'rentgo-tunisia-dev-secret';
 
 function normalizePhoneNumber(value) {
@@ -338,5 +339,79 @@ async function getMe(req, res) {
     }
 }
 
+async function requestPasswordReset(req, res) {
+    const email = normalizeEmail(req.body.email);
+    const response = { message: 'If an account matches this email, a reset link has been sent.' };
+    if (!isValidEmail(email)) return res.status(200).json(response);
+
+    let client;
+    try {
+        client = await pool.connect();
+        await client.query('BEGIN');
+        const userResult = await client.query('SELECT id, email FROM users WHERE email = $1 FOR UPDATE', [email]);
+        const user = userResult.rows[0];
+        if (!user) {
+            await client.query('COMMIT');
+            return res.status(200).json(response);
+        }
+
+        const reset = createResetToken();
+        await client.query('DELETE FROM password_reset_tokens WHERE user_id = $1', [user.id]);
+        await client.query(
+            `INSERT INTO password_reset_tokens (user_id, token_hash, expires_at)
+             VALUES ($1, $2, $3)`,
+            [user.id, reset.tokenHash, reset.expiresAt],
+        );
+        await client.query('COMMIT');
+        await sendPasswordResetEmail(user.email, buildResetLink(reset.token));
+        return res.status(200).json(response);
+    } catch (error) {
+        if (client) await client.query('ROLLBACK');
+        console.error(error);
+        return res.status(500).json({ message: 'Unable to send a password reset link.' });
+    } finally {
+        client?.release();
+    }
+}
+
+async function resetPassword(req, res) {
+    const token = String(req.body.token || '');
+    const password = String(req.body.password || '');
+    if (!/^[a-f0-9]{64}$/i.test(token) || password.length < 8) {
+        return res.status(400).json({ message: 'Le lien ou le nouveau mot de passe est invalide.' });
+    }
+
+    const tokenHash = require('crypto').createHash('sha256').update(token).digest('hex');
+    let client;
+    try {
+        client = await pool.connect();
+        await client.query('BEGIN');
+        const tokenResult = await client.query(
+            `SELECT id, user_id, expires_at, used_at
+             FROM password_reset_tokens
+             WHERE token_hash = $1
+             FOR UPDATE`,
+            [tokenHash],
+        );
+        const reset = tokenResult.rows[0];
+        if (!reset || reset.used_at || new Date(reset.expires_at) < new Date()) {
+            await client.query('ROLLBACK');
+            return res.status(400).json({ message: 'Ce lien de reinitialisation est invalide ou expire.' });
+        }
+
+        const passwordHash = await bcrypt.hash(password, 10);
+        await client.query('UPDATE users SET password_hash = $1 WHERE id = $2', [passwordHash, reset.user_id]);
+        await client.query('UPDATE password_reset_tokens SET used_at = NOW() WHERE id = $1', [reset.id]);
+        await client.query('COMMIT');
+        return res.status(200).json({ message: 'Mot de passe reinitialise. Vous pouvez vous connecter.' });
+    } catch (error) {
+        if (client) await client.query('ROLLBACK');
+        console.error(error);
+        return res.status(500).json({ message: 'Unable to reset password.' });
+    } finally {
+        client?.release();
+    }
+}
+
 // On exporte les fonctions pour pouvoir les utiliser dans routes/authRoutes.js
-module.exports = { register, verifyOtp, resendOtp, login, getMe };
+module.exports = { register, verifyOtp, resendOtp, login, getMe, requestPasswordReset, resetPassword };
