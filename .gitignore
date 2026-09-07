@@ -11,7 +11,8 @@
 .svn/
 .swiftpm/
 migrate_working_dir/
-RENTGO_TUNISIA_FULL_TECHNICAL_REPORT.txt
+# Generated local technical report
+/RENTGO_TUNISIA_FULL_TECHNICAL_REPORT.txt
 
 # IntelliJ related
 *.iml
