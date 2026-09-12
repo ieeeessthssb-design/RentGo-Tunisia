@@ -43,6 +43,10 @@
 	</array>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>RentGo utilise votre position pour afficher les vehicules et les lieux proches.</string>
+	<key>GMSApiKey</key>
+	<string>AIzaSyBHAYnX4mBclN3WzJ-nDIZ9QOcFMxXhJNQ</string>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 </dict>

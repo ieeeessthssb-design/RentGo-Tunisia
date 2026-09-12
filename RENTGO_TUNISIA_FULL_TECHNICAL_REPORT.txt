@@ -1,0 +1,1328 @@
+RENTGO TUNISIA
+FULL TECHNICAL REPORT
+=====================
+
+Report date: 7 September 2026
+Repository inspected: RentGo-Tunisia
+Report purpose: describe the implemented application as it exists in the
+repository, including its architecture, Flutter client, REST API, PostgreSQL
+database, authentication, maps, payments, configuration, deployment workflow,
+limitations, and recommended production work.
+
+IMPORTANT READING NOTE
+----------------------
+This is an implementation report, not a product wish list. "Implemented" means
+the behavior is present in the source code. "Prototype/UI only" means a screen
+or interaction exists but it does not yet persist real data or call a complete
+backend service. That distinction matters for the admin dashboard, issue
+reporting, QR scanning, vehicle ringing, reservations with no expiry, parking
+stations, and payment-provider charging.
+
+
+1. EXECUTIVE SUMMARY
+--------------------
+RentGo Tunisia is a multi-platform rental application for bikes and electric
+scooters, centred on Sousse, Tunisia. A customer can create a phone/email
+account, verify it by OTP, sign in, view a fleet on a map, manually resolve a
+vehicle QR code, reserve or start a ride, record ride locations, finish a ride,
+pay from an internal wallet, review ride history, and manage a profile. There
+is also a separately entered admin dashboard.
+
+The system is a two-tier application:
+
+  Flutter / Dart client
+      -> JSON over HTTP(S), Bearer JWT
+      -> Node.js / Express REST API
+      -> PostgreSQL (primary persistent database)
+
+For local frontend development, the server can fall back to an in-memory mock
+database if PostgreSQL cannot be reached. This keeps the demo executable but
+does NOT provide persistence and must not be mistaken for a production database.
+
+The main implementation technologies are:
+
+  - Flutter and Dart for the mobile/web/desktop client.
+  - Node.js, Express 5 and CommonJS for the REST backend.
+  - PostgreSQL and the `pg` connection pool for primary storage.
+  - pgcrypto for UUID generation in PostgreSQL.
+  - bcrypt for password and OTP hashing.
+  - JSON Web Tokens (JWT) for authenticated API access.
+  - Nodemailer for OTP email and password-reset email.
+  - Twilio for optional OTP SMS delivery.
+  - flutter_map + OpenStreetMap tiles for actual map rendering.
+  - Google Places REST endpoints for place search; google_maps_flutter types are
+    used by the UI bridge.
+  - geolocator for device location and trip tracking.
+  - http for client API calls.
+
+The code is best described as a functional MVP/prototype with several sound
+foundations (transactions, row locks, parameterized SQL, hashed secrets) and a
+number of production gaps (no tests, no durable client session, open CORS,
+placeholder branding/configuration, static Google key in source, simulated
+payments, no API-based admin management, and incomplete database migrations).
+
+
+2. REPOSITORY AND HIGH-LEVEL ARCHITECTURE
+------------------------------------------
+
+Repository root layout
+----------------------
+
+  RentGo-Tunisia/
+  |
+  +-- lib/                         Flutter application source
+  |   +-- main.dart                Dart entry point
+  |   +-- src/
+  |       +-- app.dart             App composition and AppScope
+  |       +-- api_client.dart      REST client and HTTP contract
+  |       +-- models.dart          Client-side data models
+  |       +-- session_controller.dart  In-memory logged-in session
+  |       +-- maps_config.dart     Maps constants/key
+  |       +-- places_service.dart  Google Places HTTP calls
+  |       +-- pages/               Customer/admin screens
+  |       +-- widgets/             Map compatibility widget
+  |       +-- theme.dart, ui.dart  Shared Material styling/widgets
+  |
+  +-- backend/                     Node.js API
+  |   +-- server.js                HTTP server composition/entry point
+  |   +-- config/db.js             PostgreSQL pool, runtime upgrades, mock DB
+  |   +-- config/otpProvider.js    OTP delivery provider selection
+  |   +-- controllers/             Business logic
+  |   +-- routes/                  URL to controller mapping
+  |   +-- middleware/              JWT authorisation
+  |   +-- services/                OTP/reset-token services
+  |   +-- database/schema.sql      Base PostgreSQL schema and seed vehicles
+  |   +-- .env.example             Environment-variable template
+  |   +-- README.md                Backend setup notes
+  |
+  +-- assets/images/               Bike/scooter image assets
+  +-- android/, ios/, web/, linux/, macos/, windows/
+  |                               Flutter platform runner projects
+  +-- test/widget_test.dart        Flutter starter widget test
+  +-- pubspec.yaml                 Flutter package manifest
+  +-- analysis_options.yaml        Dart analyzer/lint configuration
+
+Runtime component diagram
+-------------------------
+
+  [Customer / administrator]
+             |
+             v
+  [Flutter app: Android, iOS, Web, Windows, macOS, Linux]
+      |       |             |
+      |       |             +-- Geolocator -> device location permission/GPS
+      |       +---------------- Google Places HTTP API (place search only)
+      +------------------------ OpenStreetMap / Esri tile servers (map tiles)
+             |
+             | HTTP JSON, Content-Type: application/json
+             | Authorization: Bearer <JWT> on protected calls
+             v
+  [Express API on PORT, default 3000]
+      |       |                |
+      |       |                +-- Twilio or SMTP/console: OTP delivery
+      |       +------------------- SMTP/console: password-reset email
+      v
+  [pg Pool / PostgreSQL]  <--- normal persistent operation
+      |
+      +-- or local MockDatabase in process (development fallback only)
+
+Architecture style and reasons
+------------------------------
+
+The client uses a deliberately lightweight, feature-oriented Flutter layout.
+Screens own their loading state through StatefulWidget/FutureBuilder and share
+dependencies through an InheritedWidget called AppScope. This is simple for an
+MVP: it avoids introducing a separate state-management dependency while still
+giving each page access to one ApiClient and one SessionController.
+
+The backend follows a conventional Express separation:
+
+  route -> authentication middleware -> controller -> db/service -> JSON reply
+
+Routes know the HTTP path, middleware decides whether the caller has a valid
+JWT, controllers implement domain rules, and services hold reusable security or
+delivery logic. PostgreSQL transactions are used for operations that must change
+several records together, such as starting/ending a rental and changing wallet
+balances. This protects the core vehicle/rental/payment state from partial
+writes.
+
+
+3. FLUTTER CLIENT
+-----------------
+
+3.1 Platform targets and project configuration
+-----------------------------------------------
+
+The project is a standard Flutter application whose `pubspec.yaml` declares:
+
+  Application package name: rent_go
+  Application version:      1.0.0+1
+  Dart SDK constraint:      ^3.10.7
+  Publish target:           none (private package)
+
+The repository includes runners for Android, iOS, Web, Windows, macOS, and
+Linux. Their presence means the codebase can be built for these targets, though
+the user experience and third-party map/provider support should be tested on
+each before release.
+
+Android configuration uses Kotlin/Gradle, Java 17 compatibility, and a minimum
+SDK of at least 21. It requests INTERNET, ACCESS_FINE_LOCATION and
+ACCESS_COARSE_LOCATION. The Android applicationId is still
+`com.example.rent_go`, i.e. the generated/template identifier, and needs a
+unique production identifier before store release. Its maps resource currently
+contains a placeholder key. iOS declares a "when in use" location explanation
+and has a Google Maps key in Info.plist. The Web bootstrap also loads a Google
+Maps JavaScript key. These configuration differences are described further in
+the Maps and Security sections.
+
+3.2 Flutter packages and why they are used
+------------------------------------------
+
+  flutter
+    Framework for widgets, Material Design, navigation, platform embedding and
+    the compiled Dart runtime.
+
+  cupertino_icons ^1.0.8
+    iOS-style icon asset dependency; it is a common Flutter UI dependency.
+
+  http ^1.4.0
+    Sends REST requests to the RentGo backend and to Google Places. ApiClient
+    JSON-encodes request bodies and decodes JSON responses.
+
+  flutter_map ^8.2.2
+    Renders the maps actually displayed by the app. It fetches OpenStreetMap
+    tiles in normal mode and Esri World Imagery tiles in "hybrid" mode. This is
+    why the app can render maps without using the native Google Maps renderer.
+
+  google_maps_flutter ^2.13.1
+    Provides Google map model classes such as LatLng, CameraPosition, Marker,
+    MapType and Polyline used by the application-facing map API. The custom
+    `RentGoGoogleMap` widget translates these objects into flutter_map objects;
+    it is not itself a native GoogleMap widget.
+
+  geolocator ^14.0.2
+    Checks device location services/permission, obtains the current location
+    before a ride, and listens for high-accuracy positions during a ride.
+
+  latlong2 ^0.9.1
+    Holds latitude/longitude values required by flutter_map in the vehicle
+    detail map.
+
+  flutter_test and flutter_lints
+    Development-only packages for unit/widget testing and the recommended Dart
+    lint rules. The analyzer is configured through analysis_options.yaml.
+
+Assets included in the package are bike.png, scooter.png and scooter1.png.
+Material Icons are enabled. No custom font is configured.
+
+3.3 Startup, composition, theme and state
+------------------------------------------
+
+`lib/main.dart` calls WidgetsFlutterBinding.ensureInitialized() and runs
+RentGoApp. RentGoApp creates exactly one ApiClient and one SessionController,
+then exposes them below the widget tree using AppScope (an InheritedWidget).
+
+At launch, `Uri.base.queryParameters['resetToken']` is inspected. If it is
+present, the application opens ResetPasswordPage; otherwise it opens
+LandingPage. This makes the email password-reset link work on Flutter Web using
+a URL of the shape:
+
+  https://your-web-app/?resetToken=<64-hex-character-token>
+
+SessionController holds the JWT and AppUser only in memory. It can set a session,
+update its wallet balance, or clear it on logout. There is no secure local
+storage, browser storage, refresh-token flow, startup re-authentication, or
+token revocation. Therefore closing/restarting the app loses the session even
+when the server JWT is still valid.
+
+The interface is Material-based with reusable controls from ui.dart and a
+custom RentGo theme. Shared visual elements include panels, buttons, text
+fields, status pills, metric tiles and vehicle cards. The primary visual style
+uses teal/green, amber and warm off-white colours.
+
+3.4 Client data models
+----------------------
+
+`models.dart` converts backend snake_case JSON to Dart objects and accepts
+either snake_case or camelCase for resilience.
+
+  AppUser
+    id, full name, phone, role, optional CIN/email/verification/suspension,
+    wallet balance, creation date. `hasWalletFunds` means balance > 0.
+
+  UserSession
+    JWT token plus AppUser.
+
+  Vehicle
+    id, type (bike/scooter), status, battery percentage, latitude/longitude,
+    per-minute price, optional QR code, reservation owner and creation date.
+    It identifies whether a user can start a ride: available vehicles and the
+    current user's booked vehicles can be started.
+
+  Rental
+    User/vehicle IDs, state, start/end timestamps and positions, duration,
+    final price, vehicle metadata and an optional tracking path.
+
+  RentalLocation
+    One tracked latitude/longitude point plus recording time.
+
+  WalletInfo / WalletTransaction
+    Current balance and a transaction ledger record. Amounts are parsed as
+    doubles for presentation; server-side monetary columns use decimal types.
+
+  ApiException
+    Carries the backend error message and optional HTTP status code so pages can
+    display useful feedback (for example, opening the wallet after HTTP 402).
+
+3.5 API client behavior
+-----------------------
+
+ApiClient's default base URL is determined as follows:
+
+  1. `--dart-define=RGO_API_BASE_URL=<host-or-host/api>` wins. If it does not
+     end in /api, ApiClient appends /api.
+  2. Flutter Web defaults to http://localhost:3000/api.
+  3. Android defaults to http://10.0.2.2:3000/api (the Android emulator's host
+     loopback address).
+  4. iOS and desktop default to http://localhost:3000/api.
+
+Every call has a 12-second timeout. JSON requests send Content-Type:
+application/json. Protected calls send Authorization: Bearer <token>. On an
+HTTP error, ApiClient extracts the API `message` when available and throws an
+ApiException. It has methods for every implemented customer-facing API resource:
+auth, profile, vehicles, reservation, wallet, rentals and locations.
+
+For a physical Android device, 10.0.2.2 is not correct; run the API on a LAN
+address and pass that address through RGO_API_BASE_URL. Production must use HTTPS
+rather than the hardcoded HTTP development defaults.
+
+3.6 Customer screens and implemented behaviour
+-----------------------------------------------
+
+LandingPage
+  The entry screen explains the product and links to Register, Login and Admin
+  access.
+
+RegisterPage -> OtpPage -> LoginPage
+  Registration collects full name, Tunisian phone number, email, optional CIN
+  and password. The backend handles validation and sends the OTP. OtpPage
+  verifies a six-digit code and can resend it. LoginPage signs in normal users;
+  it refuses a user whose returned role is admin and directs that role to admin
+  access.
+
+ForgotPasswordPage / ResetPasswordPage
+  The user submits an email to request a reset. The reset page receives its
+  token from the Web URL and submits a new password to the API.
+
+AdminLoginPage / AdminShellPage
+  Admin login uses the same API login endpoint but checks that the returned role
+  equals "admin" before it sets the shared session. The shell presents the
+  dashboard and supports local logout.
+
+ShellPage
+  Normal users enter a three-tab IndexedStack: Home, History and Profile. The
+  IndexedStack preserves the individual tabs' widget state.
+
+HomePage
+  Fetches fleet, active rental and wallet balance. It displays vehicle and
+  parking markers around Sousse, offers filters (all, bikes, scooters, parking,
+  battery > 50%), lets a user search a place, opens a vehicle detail screen, and
+  opens a manual QR-code entry dialog. The visible scanner frame is NOT an
+  actual camera/barcode scanner: the user enters the QR text manually and the
+  app resolves it through GET /api/vehicles/qr/:qrCode.
+
+VehicleDetailPage
+  Shows a vehicle's map/detail view. It can reserve a currently available
+  vehicle, cancel the user's own reservation, start a ride, open the wallet when
+  the balance is zero, and navigate to a fault report. Start uses a current
+  Geolocator position if permitted, otherwise the last known vehicle position.
+  "Ring vehicle" only shows a success message; no backend/IoT command exists.
+
+WalletPage
+  Loads wallet balance and up to 30 recent ledger entries. It accepts user
+  amounts and simulated methods card, D17 and Sobflous, then calls the API.
+
+ActiveRentalPage
+  Loads the active rental, shows elapsed time and a live estimated fare, renders
+  a route map and begins tracking. It requests location permission and listens
+  at high accuracy with a 10 metre distance filter. Positions are sent one at a
+  time to the REST API. The UI "pause" toggle only prevents further client
+  location sends and shows a message; it does not pause the server rental nor
+  billing. The end flow continues to return-station/payment pages.
+
+ReturnStationPage / PaymentPage / ReceiptPage / RatingPage
+  ReturnStationPage offers three hard-coded Sousse stations and always tells the
+  user they are in the allowed zone; it does not calculate a geofence.
+  PaymentPage calls the wallet-only end-rental endpoint. Its screen displays an
+  unlock fee estimate, but the backend bills only `ceil(duration in minutes) x
+  vehicle price per minute`; there is no server-side unlock fee. Receipt and
+  rating are presentation flows; rating is not persisted.
+
+HistoryPage
+  Fetches and renders all of the logged-in user's rentals, ongoing or completed.
+
+ProfilePage
+  Fetches /api/auth/me, refreshes the in-memory profile, shows account details,
+  and logs out locally.
+
+ReportIssuePage
+  Has categories, free text and a simulated photo selection. Submitting waits
+  briefly and displays success but makes no API call. The database has an
+  `issue_reports` table, yet this UI is not connected to it.
+
+AdminDashboardPage
+  Is an attractive responsive dashboard but uses hard-coded metrics, weekly
+  income, parking, fleet, activity and user rows. No admin REST routes exist in
+  this repository, and no dashboard metric is calculated from PostgreSQL.
+
+3.7 Maps, place search and location tracking
+---------------------------------------------
+
+Map rendering
+  `RentGoGoogleMap` is a compatibility adapter. Its public inputs use Google
+  Maps classes, but it renders a flutter_map FlutterMap. Normal map mode pulls
+  OpenStreetMap tiles. The hybrid selection pulls Esri World Imagery. Vehicle
+  detail separately uses flutter_map directly. This avoids a dependency on the
+  native Google renderer for the map surface.
+
+Google Places
+  `PlacesService` calls Google Place Autocomplete and Place Details REST APIs
+  over HTTPS. Queries require two characters, are debounced by HomePage for
+  350 ms, are restricted to Tunisia, use French, and bias results around Sousse
+  within a 40 km radius. A selected suggestion moves the map and adds a marker.
+
+Location tracking
+  Starting and tracking a rental uses geolocator. The app checks whether device
+  location services are enabled, asks for permission when necessary and handles
+  denial. During an active ride it records current coordinates plus stream
+  updates spaced by at least 10 metres. The API appends each accepted point to
+  rental_locations and updates the vehicle's current position.
+
+Key/configuration observation
+  A Google API key is present in maps_config.dart, iOS Info.plist and web/index
+  HTML. The Android string resource still says YOUR_GOOGLE_MAPS_API_KEY. Public
+  web/mobile map keys can be normal only when tightly restricted by domain,
+  Android package/SHA-1 and iOS bundle ID, and by allowed Google APIs. The key
+  should be removed from source control, rotated if it was exposed, and injected
+  during builds with appropriate restrictions.
+
+
+4. BACKEND: NODE.JS AND EXPRESS REST API
+----------------------------------------
+
+4.1 Runtime dependencies
+------------------------
+
+backend/package.json uses CommonJS and declares:
+
+  express ^5.2.1       HTTP routing/middleware and JSON API server
+  cors ^2.8.6          Browser cross-origin access
+  dotenv ^17.4.2       Loads .env into process.env at startup
+  pg ^8.23.0           PostgreSQL connection pooling and parameterized queries
+  bcrypt ^6.0.0        Password and OTP hashing/checking
+  jsonwebtoken ^9.0.3  JWT creation and verification
+  nodemailer ^7.0.11   SMTP email for OTP/reset flows
+  twilio ^6.1.0        Optional SMS OTP sender
+  nodemon ^3.1.14      Development dependency (declared but the `dev` script
+                       currently runs `node server.js`, not nodemon)
+
+Scripts:
+
+  npm start  -> node server.js
+  npm run dev -> node server.js
+
+Despite the backend README saying development restarts automatically, the
+current `dev` script does not invoke nodemon. Change it to `nodemon server.js`
+if automatic reload is required.
+
+4.2 Server startup and middleware
+---------------------------------
+
+server.js first loads dotenv, creates Express and imports the database and four
+route groups. It waits for `db.ready` before listening, so it either confirms
+the PostgreSQL/memory setup and demo admin or exits on an unexpected startup
+failure.
+
+Global middleware:
+
+  cors({ origin: true, credentials: true })
+    Reflects an incoming origin and allows credentials. This helps local web
+    development, but should be replaced with a production allow-list of trusted
+    frontend origin(s).
+
+  express.json()
+  express.urlencoded({ extended: true })
+    Parse JSON and URL-encoded request bodies.
+
+The API listens on HOST (default 0.0.0.0) and PORT (default 3000). Listening on
+0.0.0.0 allows the browser/emulator/phone on the same network to reach it. It
+has a text root health message, JSON health endpoint, a final JSON 404 handler,
+SIGINT/SIGTERM graceful server close, and logging for unhandled rejections and
+exceptions. There is no central Express error middleware; controllers return
+their own errors.
+
+4.3 Backend module responsibilities
+-----------------------------------
+
+  server.js
+    Composes middleware/routes, readiness and process lifecycle.
+
+  config/db.js
+    Builds the pg Pool, upgrades selected schema elements at startup, seeds a
+    development admin, exports query/connect/ready, and contains a SQL-aware
+    MockDatabase fallback for local development.
+
+  config/otpProvider.js
+    Chooses console, SMTP email or Twilio SMS delivery based on environment
+    configuration.
+
+  middleware/authMiddleware.js
+    Parses Bearer JWTs, verifies them, assigns decoded claims to req.user, and
+    contains a verifyAdmin helper. The helper exists but is not currently wired
+    to any route.
+
+  controllers/authController.js
+    Registration, OTP verification/resend, login, current profile and password
+    reset behavior.
+
+  controllers/vehicleController.js
+    Fleet listing, vehicle lookup, QR lookup, reservation and cancellation.
+
+  controllers/rentalController.js
+    Rental start, location event recording, active rental, history and closure.
+
+  controllers/walletController.js
+    Wallet read and simulated wallet top-up.
+
+  services/otpService.js
+    Creates cryptographically random OTPs, hashes/stores them, sends through
+    the selected provider, enforces expiry/attempt limits, and marks users
+    verified.
+
+  services/passwordResetService.js
+    Creates 32-byte random reset tokens, SHA-256 hashes them for storage,
+    builds a frontend link, and sends/logs reset messages.
+
+
+5. REST API REFERENCE
+---------------------
+
+Base URL in development: http://localhost:3000
+JSON API prefix:         /api
+Protected endpoints:     Authorization: Bearer <JWT>
+Content type for bodies: application/json
+
+All error payloads generally use `{ "message": "..." }`, although some rental
+errors also return useful values such as requiredAmount or walletBalance.
+
+5.1 Service endpoints
+---------------------
+
+  GET /
+    Auth: no
+    Result: plain text confirming that the RentGo Tunisia API is running.
+
+  GET /api/health
+    Auth: no
+    Result: 200 `{ "ok": true, "service": "rentgo-tunisia-api" }`.
+
+5.2 Authentication and account endpoints
+-----------------------------------------
+
+  POST /api/auth/register
+    Auth: no
+    Body: fullName, phoneNumber, email, password; optional cin.
+    Behavior: normalizes a Tunisian number to +216XXXXXXXX, validates email,
+    detects verified-account duplicates, creates or updates an unverified draft
+    user, bcrypt-hashes the password, creates an OTP and sends it.
+    Success: 201, user summary plus `otpDelivery.provider`.
+    Important: database writes are enclosed in a transaction. An OTP delivery
+    failure rolls the transaction back.
+
+  POST /api/auth/verify-otp
+    Auth: no
+    Body: phoneNumber, code (exactly six digits).
+    Behavior: verifies a non-expired OTP hash, enforces the maximum attempts,
+    deletes the OTP and marks the matching user is_verified=true.
+    Success: 200, confirmation message.
+
+  POST /api/auth/resend-otp
+    Auth: no
+    Body: phoneNumber.
+    Behavior: only an existing, still-unverified account can receive a new OTP.
+    Success: 200, otp delivery provider.
+
+  POST /api/auth/login
+    Auth: no
+    Body: phoneNumber, password.
+    Behavior: looks up the normalized phone, compares bcrypt hash, rejects
+    unverified or suspended accounts, then signs a seven-day JWT.
+    Success: 200 `{ message, token, user }`; user contains id, fullName, email,
+    phoneNumber, role and walletBalance.
+
+  GET /api/auth/me
+    Auth: yes.
+    Behavior: returns the current user's identity/profile directly from the DB.
+    Success: id, fullName, email, phoneNumber, cin, isVerified, role,
+    isSuspended, walletBalance and createdAt.
+
+  POST /api/auth/forgot-password
+    Auth: no.
+    Body: email.
+    Behavior: deliberately returns the same generic 200 message for malformed
+    and unmatched email to reduce account enumeration. For a matching account,
+    invalidates prior reset tokens, stores a 15-minute hashed token and sends or
+    logs a link.
+
+  POST /api/auth/reset-password
+    Auth: no.
+    Body: token (64 hex characters), password (at least eight characters).
+    Behavior: locks the reset record, rejects expired/used values, bcrypt-hashes
+    the new password, and marks the token as used.
+    Success: 200 confirmation.
+
+5.3 Vehicle endpoints
+---------------------
+
+  GET /api/vehicles
+    Auth: yes.
+    Behavior: returns all vehicles except status `offline`, newest first. This
+    includes available, booked, in-use and maintenance vehicles; the mobile map
+    decides how to display them.
+
+  GET /api/vehicles/qr/:qrCode
+    Auth: yes.
+    Behavior: finds a vehicle by unique QR code. It permits available vehicles
+    or vehicles booked by the requesting user, otherwise returns conflict.
+
+  GET /api/vehicles/:id
+    Auth: yes.
+    Behavior: returns a vehicle record by UUID or 404.
+
+  POST /api/vehicles/:id/reserve
+    Auth: yes.
+    Body: none.
+    Behavior: locks user/wallet and vehicle records. A user must have a balance
+    above zero and the vehicle must be available. It changes the vehicle to
+    `booked`, records booked_by_user_id and booked_at.
+    Success: 200 `{ message, vehicle }`.
+
+  POST /api/vehicles/:id/cancel-reservation
+    Auth: yes.
+    Body: none.
+    Behavior: locks the vehicle and allows cancellation only where status is
+    booked and booked_by_user_id is the requester. It restores `available`.
+
+5.4 Rental endpoints
+--------------------
+
+  POST /api/rentals/start
+    Auth: yes.
+    Body: vehicleId; optional latitude and longitude.
+    Behavior: in one transaction, ensures the user has no ongoing rental and a
+    positive wallet balance; row-locks the vehicle; accepts it only when
+    available or booked by that same user; inserts an ongoing rental; clears any
+    reservation; sets vehicle status to in_use.
+    Success: 201 `{ message, rental, pricePerMinute }`.
+
+  POST /api/rentals/:id/locations
+    Auth: yes.
+    Body: numeric latitude, longitude.
+    Behavior: ensures that this rental is the requester's ongoing rental, adds
+    a rental_locations record and updates the vehicle coordinate.
+    Success: 201 `{ location }`.
+
+  GET /api/rentals/active
+    Auth: yes.
+    Behavior: returns the newest ongoing rental joined to the vehicle. It
+    includes vehicle type/battery/position/price and an ordered JSON location
+    track. If none exists, returns 200 `{ rental: null }` rather than 404.
+
+  GET /api/rentals/history
+    Auth: yes.
+    Behavior: returns all rentals belonging to the caller, newest first, joined
+    with vehicle type.
+
+  POST /api/rentals/:id/end
+    Auth: yes.
+    Body: optional latitude, longitude (the client sends a selected station).
+    Behavior: locks the caller's ongoing rental, obtains the vehicle rate,
+    calculates `max(1, ceil(elapsed milliseconds / 60000))` minutes, checks
+    locked wallet balance, completes the rental, makes the vehicle available at
+    the supplied/fallback position, subtracts the wallet balance, inserts a
+    debit wallet transaction and inserts a successful wallet payment.
+    Success: 200 `{ message, rental, payment, walletBalance }`.
+    Insufficient funds: 402 plus requiredAmount and walletBalance; the rental
+    stays ongoing and vehicle remains in use.
+
+5.5 Wallet endpoints
+--------------------
+
+  GET /api/wallet
+    Auth: yes.
+    Behavior: returns the caller's wallet_balance and the 30 most recent wallet
+    transactions, newest first.
+
+  POST /api/wallet/top-up
+    Auth: yes.
+    Body: positive amount, method (`card`, `d17` or `sobflous`; a few French
+    aliases are accepted).
+    Behavior: in a transaction increments balance and inserts a successful
+    credit wallet transaction with a generated reference.
+    Success: 200 `{ message, walletBalance, transaction }`.
+    Important: this is bookkeeping only. It does not charge a bank card, D17 or
+    Sobflous, and has no payment-provider callback/webhook reconciliation.
+
+
+6. AUTHENTICATION, AUTHORISATION AND SECURITY DESIGN
+-----------------------------------------------------
+
+6.1 Passwords and credentials
+-----------------------------
+
+Passwords are never stored in clear text. Registration and password reset call
+`bcrypt.hash(password, 10)`, and login uses `bcrypt.compare`. The column is
+password_hash. Bcrypt's work factor of 10 is reasonable for an MVP but should be
+periodically revisited based on server capacity and current security guidance.
+
+Phone numbers are normalised to the Tunisian +216XXXXXXXX form. Registration
+requires full name, email, phone and password. CIN is optional in code even
+though it is described as identity data in the SQL comments.
+
+6.2 OTP verification
+--------------------
+
+OTP values are generated with `crypto.randomInt(100000, 1000000)`, so they are
+six digits. Only a bcrypt OTP hash is stored. An OTP expires after five minutes
+and accepts at most five attempts. Verification locks the OTP row with FOR
+UPDATE, increments failed attempts, deletes a valid OTP and marks the user
+verified. Failed delivery removes the stored OTP rather than leaving a code that
+the user never received.
+
+Delivery selection is environment-controlled:
+
+  OTP_DELIVERY_MODE=email/mail/smtp  -> requires valid SMTP configuration
+  OTP_DELIVERY_MODE=twilio           -> requires Twilio SID/token/from number
+  OTP_DELIVERY_MODE=auto             -> SMTP first if valid, then Twilio, else
+                                       console logging for development
+  OTP_DELIVERY_MODE=console           -> logs OTP to backend console
+
+The backend README's brief wording emphasises Twilio fallback, but the actual
+selection code gives configured SMTP priority in auto mode.
+
+6.3 JWT and role handling
+-------------------------
+
+On successful login, the API signs a token containing id, phoneNumber, email
+and role. It expires in seven days. `verifyToken` reads `Authorization: Bearer
+<token>`, verifies it with JWT_SECRET and adds decoded claims to req.user. It
+returns 401 for absent/bad format and 403 for invalid/expired signatures.
+
+The client routes admin and normal-user accounts into different shells after
+checking the returned role. The backend contains a `verifyAdmin` middleware,
+but it has no protected admin endpoint at present. Therefore the dashboard is
+not a server-admin console yet, and an API client cannot currently use an admin
+role to manage users/fleet/data.
+
+6.4 Password reset
+------------------
+
+The reset token is 32 cryptographically random bytes represented as 64 hex
+characters. PostgreSQL stores only its SHA-256 hash. It lasts 15 minutes, is
+single-use, and new reset requests delete the user's existing reset tokens. A
+generic response for forgotten-password requests does not reveal whether an
+email exists. Without SMTP, the reset link is printed to the backend console,
+which is suitable only for development.
+
+6.5 Positive controls already in place
+--------------------------------------
+
+  - Parameterized `pg` queries use placeholders, reducing SQL injection risk.
+  - UUID primary keys reduce predictable numeric IDs.
+  - PostgreSQL check constraints limit many state/domain values.
+  - Transactions and FOR UPDATE locks prevent common vehicle/rental/wallet race
+    conditions.
+  - The server rejects suspended, unverified and wrong-password login attempts.
+  - OTPs and reset tokens are not stored in usable clear-text form.
+  - Protected resources scope database queries to req.user.id where appropriate.
+
+6.6 Security work required before production
+--------------------------------------------
+
+  1. Use a high-entropy production JWT_SECRET stored in a secret manager. The
+     source has a predictable development fallback, which must never be active
+     in production.
+  2. Remove/rotate the Google Maps key exposed in source and restrict replaced
+     keys by web origin, Android signing certificate/package, iOS bundle ID and
+     enabled APIs.
+  3. Never deploy the template/demo administrator credential. Disable seeding
+     via NODE_ENV=production or SEED_DEMO_ADMIN=false and create managed admin
+     accounts securely.
+  4. Replace permissive reflected CORS with explicit HTTPS frontend origins.
+  5. Enforce HTTPS, use a reverse proxy, set security headers (for example
+     Helmet), request/body size limits and structured request logging.
+  6. Add rate limiting and possibly CAPTCHA/abuse controls to login, register,
+     OTP resend/verify and password-reset endpoints.
+  7. Add stronger password policy, input schema validation (e.g. Zod/Joi),
+     audit logs, monitored error reporting and secret rotation.
+  8. Add token revocation/refresh strategy and secure client-side token storage.
+  9. Validate coordinate range and business geofences server-side; the location
+     endpoint only currently verifies that values are numeric.
+ 10. Integrate real payment providers with server-to-server verification,
+     idempotency and webhooks. Never trust a client message as evidence of a
+     completed monetary transaction.
+
+
+7. POSTGRESQL DATA LAYER
+------------------------
+
+7.1 Connection and operating modes
+----------------------------------
+
+`config/db.js` creates a `pg.Pool` using DB_USER, DB_HOST, DB_NAME,
+DB_PASSWORD and DB_PORT. Defaults include localhost, port 5432 and a database
+named rentgo_tunisia. `DB_MODE=postgres` is the intended default; it tries a
+real connection. `DB_MODE=memory` explicitly selects the mock implementation.
+
+If a PostgreSQL connection fails with ECONNREFUSED, ENOTFOUND, ETIMEDOUT, 28P01
+or 3D000, db.js automatically switches the running server to MockDatabase. This
+is convenient for demos but is dangerous if it hides a production database
+outage. In production, fail fast, alert the team and do not automatically accept
+writes in volatile memory.
+
+The mock database mimics the subset of SQL used by controllers and supports
+simple BEGIN/COMMIT/ROLLBACK snapshots. It seeds ten Sousse vehicles and can
+seed the development admin. Its contents disappear on Node process restart and
+are not shared across server instances.
+
+7.2 Schema source versus runtime upgrades
+-----------------------------------------
+
+The canonical starting schema is `backend/database/schema.sql`. It enables the
+pgcrypto extension, creates base tables/indexes and inserts ten vehicles around
+Sousse. However, the current application has evolved beyond that file. At
+startup, db.js applies lightweight `CREATE/ALTER` changes:
+
+  - users gains email and wallet_balance, then email gets a unique index.
+  - otp_codes gains email, otp_hash, attempts and a nullable legacy code field.
+  - vehicles gains booked_by_user_id and booked_at and has its status CHECK
+    redefined to include `booked`.
+  - wallet_transactions is created with its user index.
+  - rental_locations is created with its compound rental/time index.
+  - password_reset_tokens is created with its user index.
+
+This means an empty PostgreSQL database must first receive schema.sql. The
+runtime code begins with ALTER TABLE users/vehicles; it is not a full migration
+system that can safely construct the complete database from nothing. For a
+production system, replace this hybrid scheme with versioned, repeatable
+migrations and keep the schema file exactly in sync with them.
+
+7.3 Entity relationship overview
+--------------------------------
+
+  users 1 --- many rentals
+  users 1 --- many wallet_transactions
+  users 1 --- many password_reset_tokens
+  users 1 --- many issue_reports
+  users 0/1 --- many vehicles.booked_by_user_id (temporary reservation owner)
+
+  vehicles 1 --- many rentals
+  vehicles 1 --- many issue_reports
+
+  rentals 1 --- many rental_locations
+  rentals 1 --- many payments
+  rentals 0/1 --- many wallet_transactions (one closure debit in present flow)
+
+Foreign keys deliberately clean dependent records in several cases. Deleting a
+user cascades to rentals, wallet transactions, reset tokens and issue reports;
+deleting a rental cascades to its locations/payments and sets related
+wallet_transactions.rental_id to null; deleting a user simply nulls vehicle
+reservation ownership. A production retention policy should decide whether
+deleting financial history is legally and operationally appropriate.
+
+7.4 Table-by-table data dictionary
+----------------------------------
+
+users
+  Primary key: id UUID, generated by gen_random_uuid().
+  Columns: full_name (required), phone_number (unique/required), cin (unique,
+  nullable), password_hash (required), is_verified (default false), role
+  (`user` or `admin`, default user), is_suspended (default false), created_at.
+  Runtime-added columns: email (made required/unique) and wallet_balance
+  DECIMAL(10,3) default 0.
+  Purpose: account identity, access state and wallet balance.
+
+otp_codes
+  Primary key: phone_number.
+  Columns: otp_hash, expires_at (timestamp with zone), attempts, code legacy
+  nullable field and created_at; email is added at runtime.
+  Purpose: short-lived verification state. Validated code itself is never stored
+  in clear text by the current OTP service.
+
+vehicles
+  Primary key: id UUID.
+  Columns: type (`bike`/`scooter`), qr_code (unique), status, battery_level
+  0..100, latitude DECIMAL(10,8), longitude DECIMAL(11,8), price_per_minute
+  DECIMAL(6,3), created_at.
+  Runtime additions: booked_by_user_id FK to users and booked_at timestamp.
+  Current valid statuses: available, booked, in_use, maintenance, offline.
+  Purpose: fleet inventory, availability, live/latest location and rate.
+
+rentals
+  Primary key: id UUID.
+  Required foreign keys: user_id -> users; vehicle_id -> vehicles.
+  Columns: start_time, end_time, start/end latitude/longitude,
+  duration_minutes, total_price DECIMAL(8,3), status (`ongoing`, `completed`,
+  `cancelled`) and created_at.
+  Purpose: one rider's lifecycle record for one vehicle.
+
+rental_locations
+  Primary key: id UUID.
+  Required FK: rental_id -> rentals, cascade delete.
+  Columns: latitude DECIMAL(10,8), longitude DECIMAL(11,8), recorded_at.
+  Purpose: ordered GPS trace. No retention/archive/downsampling policy exists.
+
+payments
+  Primary key: id UUID.
+  Required FKs: rental_id -> rentals, user_id -> users.
+  Columns: amount DECIMAL(8,3), method (currently wallet in actual completion
+  flow), status (`pending`, `success`, `failed`), created_at.
+  Purpose: a rental payment record, currently simulated internal payment proof.
+
+wallet_transactions
+  Created by runtime setup rather than base schema.
+  Primary key: id UUID. Required user_id FK. Optional rental_id FK.
+  Columns: amount DECIMAL(10,3), direction (`credit`/`debit`), method (`card`,
+  `d17`, `sobflous`, `wallet`), status (`pending`, `success`, `failed`),
+  reference and created_at.
+  Purpose: wallet audit ledger for top-ups and rental charges.
+
+password_reset_tokens
+  Created by runtime setup.
+  Primary key: id UUID. Required user_id FK. token_hash CHAR(64) unique,
+  expires_at TIMESTAMPTZ and nullable used_at.
+  Purpose: single-use password reset authorization.
+
+issue_reports
+  Primary key: id UUID. Required user_id and vehicle_id FKs.
+  Columns: description, photo_url, status (`open`/`resolved`) and created_at.
+  Purpose: intended fault reporting. No controller or route currently writes it.
+
+7.5 Constraints, indexes and seed data
+--------------------------------------
+
+The database uses UUID PKs, foreign keys, unique phone/email/CIN/QR values,
+numeric battery bounds and CHECK constraints for role, statuses, direction,
+payment method and payment state. Base indexes are:
+
+  idx_vehicles_status
+  idx_rentals_user
+  idx_rentals_status
+
+Runtime indexes are:
+
+  idx_users_email
+  idx_otp_codes_phone_number
+  idx_wallet_transactions_user
+  idx_rental_locations_rental (rental_id, recorded_at)
+  idx_password_reset_tokens_user
+
+schema.sql inserts ten bikes/scooters with coordinates around Sousse. The mock
+DB initializes the same ten example fleet records. Rates include bikes at
+0.150 TND/minute, common scooters at 0.200 TND/minute and an RG-TR-042 example
+at 0.900 TND/minute.
+
+7.6 Database transaction semantics
+----------------------------------
+
+Registration
+  Begins a transaction, locks possible phone/email duplicates, writes the user
+  and OTP then commits. The external email/SMS operation occurs during this
+  transaction so an OTP send failure can roll back the draft registration.
+
+Vehicle reservation
+  Locks the user's balance and the vehicle. This means two customers cannot both
+  successfully reserve the same available vehicle after they saw it on a map.
+
+Rental start
+  Locks the user's wallet and vehicle; rejects a second ongoing rental; writes
+  rental then changes vehicle state in the same transaction.
+
+Rental completion
+  Locks the ongoing rental's wallet, calculates the server-authoritative price,
+  updates rental and vehicle, debits the wallet, creates a ledger item and
+  creates a payment before commit. Failure rolls the full action back.
+
+Wallet top-up
+  Updates the balance and inserts a matching ledger credit in a transaction.
+  Since the external provider is simulated, this is not yet true payment
+  settlement.
+
+
+8. CORE BUSINESS FLOWS
+----------------------
+
+8.1 Account creation and verification
+--------------------------------------
+
+  Flutter registration form
+      -> POST /auth/register
+      -> normalize/validate Tunisian phone + email
+      -> bcrypt password hash + draft user in PostgreSQL
+      -> random OTP hash saved with expiry
+      -> SMTP/Twilio/console delivery
+      -> user types code
+      -> POST /auth/verify-otp
+      -> user becomes verified
+      -> POST /auth/login returns seven-day JWT
+
+8.2 Locate, reserve and start a vehicle
+----------------------------------------
+
+  Home loads protected fleet list + current rental + wallet
+      -> map displays fleet coordinates
+      -> customer taps vehicle or manually enters displayed QR code
+      -> optional POST /vehicles/:id/reserve (balance must be positive)
+      -> app gets current location if permission is granted
+      -> POST /rentals/start
+      -> server locks state, creates ongoing rental and makes vehicle in_use
+      -> active-rental UI starts GPS tracking
+
+There is no camera package or real QR decoder in pubspec. "Scanner" is a visual
+manual-code entry experience at this stage.
+
+8.3 Active ride and tracking
+----------------------------
+
+  geolocator position stream (high accuracy, every >=10 metres)
+      -> POST /rentals/:rentalId/locations
+      -> server verifies ownership + ongoing status
+      -> INSERT rental_locations
+      -> UPDATE vehicles current latitude/longitude
+      -> GET /rentals/active returns ordered path for page recovery
+
+The map displays the path and a running client-side estimated fare. Final
+billing remains server-authoritative at completion.
+
+8.4 Ending a ride and charging the wallet
+-----------------------------------------
+
+  Customer chooses one of three hard-coded return stations
+      -> client sends selected station latitude/longitude
+      -> POST /rentals/:id/end
+      -> server rounds elapsed time up to one-minute increments
+      -> server verifies sufficient wallet funds
+      -> rental becomes completed; vehicle becomes available at endpoint
+      -> wallet balance decreases
+      -> debit wallet ledger row and payment row are created atomically
+      -> receipt UI displays result; history later reads rental records
+
+The customer cannot finish an ongoing rental with insufficient wallet funds.
+The UI shows an unlock fee estimate, but the REST API does not implement that
+fee. Server charges the rate-times-rounded-minutes formula only; the backend is
+the source of truth and the two should be aligned before release.
+
+8.5 Wallet funding
+------------------
+
+  Wallet page
+      -> chooses amount and card / D17 / Sobflous
+      -> POST /wallet/top-up
+      -> balance increases and a successful transaction is inserted
+
+This is a simulated credit. A real system would redirect/open an approved
+provider SDK or hosted payment page, wait for a verified server-side callback,
+use idempotency keys and only then mark the ledger credit successful.
+
+
+9. CONFIGURATION AND LOCAL DEVELOPMENT
+---------------------------------------
+
+9.1 Backend environment variables
+---------------------------------
+
+Copy backend/.env.example to backend/.env. Do not commit .env. Key variables:
+
+  HOST, PORT
+    Bind address and listening port; defaults 0.0.0.0 and 3000.
+
+  DB_MODE
+    `postgres` for primary DB (with automatic memory fallback) or `memory` to
+    force ephemeral local mock data.
+
+  DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME
+    PostgreSQL connection properties.
+
+  JWT_SECRET
+    Required strong random signing secret for every non-development deployment.
+
+  DEMO_ADMIN_NAME, DEMO_ADMIN_EMAIL, DEMO_ADMIN_PHONE, DEMO_ADMIN_PASSWORD
+    Development admin seed overrides. The seed is skipped under NODE_ENV=
+    production or when SEED_DEMO_ADMIN=false.
+
+  TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER
+    Credentials/from number for SMS OTP.
+
+  OTP_DELIVERY_MODE
+    auto, console, email/mail/smtp or twilio; see OTP section for resolution.
+
+  WEB_APP_URL
+    Public Flutter Web URL used to build reset-password links. It must point to
+    the deployed frontend and be served by it.
+
+  SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASSWORD, SMTP_FROM
+    Password-reset SMTP settings. otpProvider also recognises several aliases
+    (MAIL_* / SMTP_* forms) for OTP email delivery.
+
+9.2 First PostgreSQL setup
+--------------------------
+
+  1. Install/start PostgreSQL and create a database such as rentgo_tunisia.
+  2. Connect to that exact database through psql or pgAdmin.
+  3. Execute backend/database/schema.sql. It enables pgcrypto, creates base
+     tables/indexes and adds the initial Sousse fleet.
+  4. Create backend/.env from .env.example and set real local DB values.
+  5. In backend/, run `npm install` then `npm start`.
+  6. At startup db.ready applies the code's additional compatibility changes.
+  7. Confirm GET http://localhost:3000/api/health returns JSON with ok=true.
+
+Do not rely on the mock fallback to validate PostgreSQL. If startup says memory
+mode, diagnose the DB connection and use PostgreSQL before testing persistence,
+schema integrity and concurrency.
+
+9.3 Flutter local execution
+---------------------------
+
+  1. From repository root, run `flutter pub get`.
+  2. Start backend first.
+  3. For local web/desktop, run Flutter normally; the default client base is
+     http://localhost:3000/api.
+  4. For the Android emulator, default 10.0.2.2 targets the development host.
+  5. For a physical device, start the API on the LAN and run Flutter with:
+
+       --dart-define=RGO_API_BASE_URL=http://<LAN-IP>:3000
+
+     ApiClient adds /api if needed.
+
+  6. For reset-email links in local Web development, set WEB_APP_URL to the
+     exact URL/port Flutter is serving. The supplied example uses port 5111,
+     which only works if the web server uses that port.
+
+Typical smoke checks:
+
+  - GET /api/health
+  - register, retrieve OTP from console mode, verify, login
+  - top up a mock wallet, reserve/start/end a seeded vehicle
+  - reload history and wallet ledger
+  - check an active rental's recorded positions
+
+9.4 Deployment shape
+--------------------
+
+A practical production arrangement would be:
+
+  Flutter Web static bundle -> CDN/static host over HTTPS
+  Flutter Android/iOS       -> stores, production backend base URL injected
+  Node Express API          -> managed/container host behind HTTPS reverse proxy
+  PostgreSQL                -> managed/private database with backups, monitoring
+  SMTP/Twilio/payment APIs  -> managed credentials from a secret manager
+
+The frontend should be configured with a production HTTPS API URL at build time.
+The backend should be configured with production CORS origins, log/metrics
+collection, secure secrets, database backups and health/readiness monitoring.
+
+
+10. CURRENT LIMITATIONS AND IMPLEMENTATION GAPS
+------------------------------------------------
+
+The following table separates existing interfaces from currently missing domain
+implementation.
+
+  Area                         Current state
+  ---------------------------  -----------------------------------------------
+  QR scanning                  Manual QR text entry; no camera/barcode decoder.
+  Vehicle ring/unlock IoT      UI message only; no device/IoT integration.
+  Pause ride                   UI-local tracking pause only; no server state.
+  Reservations                 Working state change; no timeout/expiry job.
+  Return stations/geofence     Three hard-coded stations; no spatial validation.
+  Unlock fee                   Shown in checkout UI but not billed by backend.
+  Wallet top-up                Simulated ledger credit, not external collection.
+  Fault reports                Table and UI exist; no upload/API persistence.
+  Fault photo                  Simulated; no image picker or object storage.
+  Ratings                      Presentation page only; no database/API.
+  Admin dashboard              Static sample data; no admin API endpoints.
+  Admin authorisation          Middleware exists but unused by any API route.
+  Session persistence          Memory only; app restart signs user out.
+  Notifications                No push notification/e-mail event system.
+  Pricing                      Per-minute only; no unlock fee/taxes/promo rules.
+  Fleet operations             No create/update/maintenance/admin CRUD API.
+  Tests                        One starter widget test; backend test script exits
+                               with an error and no meaningful test suite exists.
+  Database migrations          Split base SQL plus startup ALTERs; no versioning.
+  Observability                Console logging only; no structured logs/metrics.
+  CORS                         Development-permissive; needs origin allow-list.
+  API docs                     README table is partial/out of date; no OpenAPI.
+
+Some documentation mismatches are present: backend/README.md's route table does
+not list every current route (notably wallet, /auth/me, /rentals/active and
+vehicle reservation) and describes several earlier features. The source route
+files and the API reference in this report reflect the actual current routes.
+
+
+11. QUALITY, RELIABILITY AND SCALABILITY ASSESSMENT
+----------------------------------------------------
+
+Strengths
+---------
+
+  - Clear separation between pages, API client, models and backend modules.
+  - Strong MVP workflow coverage for registration, verification, rental,
+    geolocation, wallet ledger and history.
+  - PostgreSQL is a sound relational fit for users, fleet, rentals and payments.
+  - UUIDs, foreign keys, checks and indexes give the model baseline integrity.
+  - Atomic transactional rental/wallet operations protect the highest-risk
+    business actions.
+  - Row locks significantly reduce double-booking and double-charge races.
+  - Passwords/OTPs/reset tokens use appropriate one-way hashing techniques.
+  - API client has timeouts and presents backend error messages to users.
+  - The mock mode makes front-end iteration possible without local PostgreSQL.
+
+Reliability risks
+-----------------
+
+  - Automatic memory fallback can make a database outage look like a working
+    server while silently losing all data after restart.
+  - GPS tracking requests have no batching, rate limiting or retry queue. A
+    large fleet can create many writes and offline points are dropped.
+  - Long journeys may grow rental_locations without retention/downsampling.
+  - Ending a ride requires wallet funds. A rider whose balance becomes too low
+    cannot complete via this workflow unless they top up.
+  - Reservation never expires. A booked vehicle can remain unavailable until
+    its owner cancels or starts it.
+  - The client and server charge displays are inconsistent regarding unlock fee.
+  - External SMS/email delivery occurs inside registration DB transactions,
+    tying a database lock duration to remote provider latency.
+  - The mock SQL emulator only supports expected queries, so it is not a
+    substitute for integration tests against PostgreSQL.
+
+Scalability considerations
+--------------------------
+
+  - Use managed PostgreSQL with connection-pool sizing appropriate to API
+    replicas. pg Pool is per Node process.
+  - Add pagination to vehicles/history/ledger and filtering by map viewport.
+  - Add indexes suitable for actual query plans, e.g. status/location strategy,
+    and consider PostGIS for robust proximity/geofence queries.
+  - Write tracking points through a queue/batched ingest pipeline and introduce
+    retention/aggregation for older tracks.
+  - Move transactional email/SMS to an outbox/queue so third-party send latency
+    does not hold database locks.
+  - Make wallet/payment requests idempotent, particularly when external
+    providers/webhooks and client retries are introduced.
+  - Add cache/real-time mechanisms only after defining fleet freshness needs;
+    current maps refresh by normal HTTP page loading/manual refresh.
+
+
+12. PRIORITISED ROADMAP TO A PRODUCTION-READY SYSTEM
+-----------------------------------------------------
+
+Priority 0 - before exposing real users or money
+-------------------------------------------------
+
+  1. Rotate/remove exposed maps key; configure restricted per-platform keys.
+  2. Generate a strong JWT secret and remove predictable runtime fallbacks.
+  3. Disable demo admin seeding; eliminate template admin credentials from any
+     deployed environment; make a secure admin provisioning process.
+  4. Enforce HTTPS, a strict CORS allow-list, security headers and rate limits.
+  5. Remove automatic mock DB fallback in production and configure alerts.
+  6. Deploy PostgreSQL with controlled roles, backups, migration procedure and
+     production monitoring.
+  7. Keep the backend as source of truth for price and align client checkout UI
+     with it. Do not operate the simulated wallet as real money.
+
+Priority 1 - complete customer business functionality
+------------------------------------------------------
+
+  1. Introduce formal versioned migrations (Knex, Prisma migrations, node-pg-
+     migrate, Flyway, etc.) and reconcile schema.sql with current code.
+  2. Add schema validation and explicit API request/response contracts; publish
+     OpenAPI documentation and update README.
+  3. Implement real QR camera scanning, validated vehicle unlock/lock commands
+     and IoT device state synchronization.
+  4. Add reservation expiry/cleanup, server-side pause rules if desired and
+     robust return-zone validation (ideally PostGIS/geofencing).
+  5. Integrate approved payment providers using redirects/SDKs, signed webhooks,
+     server verification, payment states and idempotency.
+  6. Implement issue-report endpoint, image upload validation/object storage and
+     staff resolution workflow.
+  7. Persist sessions securely (platform-specific secure storage) and design
+     refresh/revocation/logout semantics.
+
+Priority 2 - operations, quality and scale
+-------------------------------------------
+
+  1. Implement admin REST endpoints guarded by verifyToken + verifyAdmin:
+     fleet CRUD, maintenance/offline state, users/suspension, issue handling,
+     reservations, pricing and real dashboard metrics.
+  2. Connect the dashboard to real paginated/aggregated data rather than static
+     sample values.
+  3. Add automated backend unit/integration tests and Flutter unit/widget/
+     integration tests; test race conditions and HTTP failures.
+  4. Add CI for lint, test, build, dependency/security scan and migrations.
+  5. Add structured logs, error monitoring, metrics, traces and alerts.
+  6. Add real-time fleet updates (WebSocket/SSE) if product freshness requires
+     it, with an efficient location retention policy.
+  7. Localise the complete application consistently (current UI is mixed French
+     and English) and improve accessibility/device testing.
+
+
+13. QUICK REFERENCE: WHAT IS REAL TODAY?
+-----------------------------------------
+
+Working client-to-server functionality:
+
+  [YES] Register, phone normalization, OTP issuance/verification/resend
+  [YES] Password login, JWT, customer/admin client role routing
+  [YES] Forgot/reset password flow (SMTP or development console)
+  [YES] Profile lookup
+  [YES] Fleet list, vehicle lookup, manual QR-code resolution
+  [YES] Reservation/cancellation under database locks
+  [YES] Rental start, active rental, history, end operation
+  [YES] GPS location event persistence and vehicle position update
+  [YES] Wallet balances, ledger history and simulated top-up
+  [YES] Atomic wallet debit/payment record on rental closure
+  [YES] PostgreSQL primary storage plus development mock fallback
+  [YES] OSM/Esri map rendering and Google Places search
+
+Present visually but not backed by complete server/domain implementation:
+
+  [NO] Camera QR decode
+  [NO] IoT unlock/lock/ring commands
+  [NO] Server-side pause/resume
+  [NO] Return station availability/geofence enforcement
+  [NO] Real card/D17/Sobflous settlement
+  [NO] Photo upload or persisted issue reports
+  [NO] Persisted ratings
+  [NO] Real admin analytics/fleet/user management endpoints
+  [NO] Reservation expiry worker
+  [NO] Persistent client login / refresh tokens
+
+
+14. FINAL CONCLUSION
+--------------------
+
+RentGo Tunisia already has the structure of a credible rental MVP: Flutter
+screens call a protected Express API, PostgreSQL stores the core relational
+state, and transactional/locking logic governs vehicle availability, rides and
+wallet debits. The best implemented part is the customer rental lifecycle from
+verified login through GPS tracking to atomic ride closure and internal wallet
+ledger update.
+
+The system is not yet ready to operate a physical fleet or process real money.
+Before doing so, it needs secure deployment hardening, formal schema migrations,
+real payment and IoT integrations, durable sessions, production admin APIs,
+accurate geofencing/pricing and an automated test/monitoring baseline. The
+prototype-specific UI elements should either be connected to backend services or
+clearly hidden until their business logic exists.
+
+END OF REPORT
