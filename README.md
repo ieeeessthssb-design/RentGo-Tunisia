@@ -482,22 +482,7 @@ The following improvements have been identified as potential future developments
 
 These items are presented as **future evolutions**, not as currently implemented features.
 
----
 
-# Team
-
-RentGo Tunisia was developed as an **academic group project by a four-member team**.
-
-| Member            | Role / Contribution            |
-| ----------------- | ------------------------------ |
-| **Team Member 1** | Mobile / Frontend Development  |
-| **Team Member 2** | Backend / API Development      |
-| **Team Member 3** | Database / Backend Development |
-| **Team Member 4** | Mobile / UI & Integration      |
-
-> Replace the placeholders above with the four team members' actual names and contributions before publishing the final version.
-
----
 
 # Academic Documentation
 
