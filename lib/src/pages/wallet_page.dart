@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../app.dart';
 import '../models.dart';
@@ -20,6 +21,12 @@ class _WalletPageState extends State<WalletPage> {
   ];
 
   final TextEditingController _amountController = TextEditingController(text: '10');
+  final _formKey = GlobalKey<FormState>();
+  final _cardholderController = TextEditingController();
+  final _cardNumberController = TextEditingController();
+  final _expiryController = TextEditingController();
+  final _cvvController = TextEditingController();
+  final _phoneController = TextEditingController();
   late Future<WalletInfo> _future;
   bool _initialized = false;
   bool _busy = false;
@@ -37,6 +44,11 @@ class _WalletPageState extends State<WalletPage> {
   @override
   void dispose() {
     _amountController.dispose();
+    _cardholderController.dispose();
+    _cardNumberController.dispose();
+    _expiryController.dispose();
+    _cvvController.dispose();
+    _phoneController.dispose();
     super.dispose();
   }
 
@@ -62,6 +74,7 @@ class _WalletPageState extends State<WalletPage> {
   }
 
   Future<void> _topUp() async {
+    if (!(_formKey.currentState?.validate() ?? false)) return;
     final amount = _parseAmount();
     final messenger = ScaffoldMessenger.of(context);
     if (amount == null) {
@@ -88,6 +101,7 @@ class _WalletPageState extends State<WalletPage> {
       messenger.showSnackBar(
         SnackBar(content: Text('Wallet recharge: ${formatMoney(wallet.balance)}')),
       );
+      _clearSensitivePaymentDetails();
       await _refresh();
     } on ApiException catch (e) {
       if (!mounted) return;
@@ -98,6 +112,89 @@ class _WalletPageState extends State<WalletPage> {
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  void _clearSensitivePaymentDetails() {
+    _cardNumberController.clear();
+    _expiryController.clear();
+    _cvvController.clear();
+  }
+
+  void _selectMethod(String method) {
+    if (_method == method) return;
+    setState(() {
+      _method = method;
+      _clearSensitivePaymentDetails();
+    });
+  }
+
+  String? _validateAmount(String? _) {
+    if (_parseAmount() == null) return 'Saisissez un montant superieur a 0 TND.';
+    return null;
+  }
+
+  String? _validateCardholder(String? value) {
+    if (_method != 'card') return null;
+    if ((value ?? '').trim().split(RegExp(r'\s+')).length < 2) {
+      return 'Saisissez le nom complet du titulaire.';
+    }
+    return null;
+  }
+
+  String? _validateCardNumber(String? value) {
+    if (_method != 'card') return null;
+    final digits = (value ?? '').replaceAll(RegExp(r'\D'), '');
+    if (digits.length < 13 || digits.length > 19 || !_passesLuhn(digits)) {
+      return 'Saisissez un numero de carte valide.';
+    }
+    return null;
+  }
+
+  String? _validateExpiry(String? value) {
+    if (_method != 'card') return null;
+    final match = RegExp(r'^(0[1-9]|1[0-2])\/(\d{2})$').firstMatch((value ?? '').trim());
+    if (match == null) return 'Utilisez le format MM/AA.';
+
+    final month = int.parse(match.group(1)!);
+    final year = 2000 + int.parse(match.group(2)!);
+    final now = DateTime.now();
+    if (DateTime(year, month + 1).isBefore(DateTime(now.year, now.month))) {
+      return 'Cette carte est expiree.';
+    }
+    return null;
+  }
+
+  String? _validateCvv(String? value) {
+    if (_method != 'card') return null;
+    if (!RegExp(r'^\d{3,4}$').hasMatch((value ?? '').trim())) {
+      return 'Le cryptogramme doit contenir 3 ou 4 chiffres.';
+    }
+    return null;
+  }
+
+  String? _validatePhone(String? value) {
+    if (_method == 'card') return null;
+    final digits = (value ?? '').replaceAll(RegExp(r'\D'), '');
+    final localNumber = digits.startsWith('216') ? digits.substring(3) : digits;
+    if (localNumber.length != 8) {
+      return 'Saisissez un numero tunisien a 8 chiffres.';
+    }
+    return null;
+  }
+
+  bool _passesLuhn(String digits) {
+    var sum = 0;
+    var doubleDigit = false;
+    for (var index = digits.length - 1; index >= 0; index--) {
+      var value = int.parse(digits[index]);
+      if (doubleDigit) {
+        value *= 2;
+        if (value > 9) value -= 9;
+      }
+      sum += value;
+      doubleDigit = !doubleDigit;
+    }
+    return sum % 10 == 0;
   }
 
   @override
@@ -116,9 +213,11 @@ class _WalletPageState extends State<WalletPage> {
           final wallet = snapshot.data;
           final balance = wallet?.balance ?? sessionBalance;
 
-          return ListView(
-            padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
-            children: [
+          return Form(
+            key: _formKey,
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(20, 20, 20, 28),
+              children: [
               AppPanel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -173,9 +272,10 @@ class _WalletPageState extends State<WalletPage> {
                 ],
               ),
               const SizedBox(height: 14),
-              TextField(
+              TextFormField(
                 controller: _amountController,
                 keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                validator: _validateAmount,
                 decoration: const InputDecoration(
                   labelText: 'Montant (TND)',
                   prefixIcon: Icon(Icons.payments_rounded),
@@ -189,8 +289,22 @@ class _WalletPageState extends State<WalletPage> {
                   subtitle: method.subtitle,
                   icon: method.icon,
                   selected: _method == method.id,
-                  onTap: () => setState(() => _method = method.id),
+                  onTap: () => _selectMethod(method.id),
                 ),
+              const SizedBox(height: 4),
+              _PaymentDetailsForm(
+                method: _method,
+                cardholderController: _cardholderController,
+                cardNumberController: _cardNumberController,
+                expiryController: _expiryController,
+                cvvController: _cvvController,
+                phoneController: _phoneController,
+                validateCardholder: _validateCardholder,
+                validateCardNumber: _validateCardNumber,
+                validateExpiry: _validateExpiry,
+                validateCvv: _validateCvv,
+                validatePhone: _validatePhone,
+              ),
               const SizedBox(height: 8),
               AppButton(
                 label: 'Ajouter de l\'argent',
@@ -268,10 +382,188 @@ class _WalletPageState extends State<WalletPage> {
                       ),
                     ),
                   ),
-            ],
+              ],
+            ),
           );
         },
       ),
+    );
+  }
+}
+
+class _PaymentDetailsForm extends StatelessWidget {
+  const _PaymentDetailsForm({
+    required this.method,
+    required this.cardholderController,
+    required this.cardNumberController,
+    required this.expiryController,
+    required this.cvvController,
+    required this.phoneController,
+    required this.validateCardholder,
+    required this.validateCardNumber,
+    required this.validateExpiry,
+    required this.validateCvv,
+    required this.validatePhone,
+  });
+
+  final String method;
+  final TextEditingController cardholderController;
+  final TextEditingController cardNumberController;
+  final TextEditingController expiryController;
+  final TextEditingController cvvController;
+  final TextEditingController phoneController;
+  final FormFieldValidator<String> validateCardholder;
+  final FormFieldValidator<String> validateCardNumber;
+  final FormFieldValidator<String> validateExpiry;
+  final FormFieldValidator<String> validateCvv;
+  final FormFieldValidator<String> validatePhone;
+
+  @override
+  Widget build(BuildContext context) {
+    final isCard = method == 'card';
+    final methodLabel = method == 'd17' ? 'D17' : 'Sobflous';
+
+    return AppPanel(
+      margin: const EdgeInsets.only(top: 2, bottom: 10),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            isCard ? 'Informations de carte' : 'Informations $methodLabel',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            isCard
+                ? 'Les donnees de carte sont verifiees sur cet appareil et ne sont pas enregistrees.'
+                : 'Utilisez le numero associe a votre compte $methodLabel.',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+              color: kRentGoText.withValues(alpha: 0.62),
+            ),
+          ),
+          const SizedBox(height: 14),
+          if (isCard) ...[
+            TextFormField(
+              controller: cardholderController,
+              textCapitalization: TextCapitalization.words,
+              validator: validateCardholder,
+              decoration: const InputDecoration(
+                labelText: 'Titulaire de la carte',
+                prefixIcon: Icon(Icons.person_outline_rounded),
+              ),
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: cardNumberController,
+              keyboardType: TextInputType.number,
+              inputFormatters: [
+                FilteringTextInputFormatter.digitsOnly,
+                _CardNumberFormatter(),
+              ],
+              validator: validateCardNumber,
+              decoration: const InputDecoration(
+                labelText: 'Numero de carte',
+                hintText: '1234 5678 9012 3456',
+                prefixIcon: Icon(Icons.credit_card_rounded),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextFormField(
+                    controller: expiryController,
+                    keyboardType: TextInputType.number,
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      _ExpiryDateFormatter(),
+                    ],
+                    validator: validateExpiry,
+                    decoration: const InputDecoration(
+                      labelText: 'Expiration',
+                      hintText: 'MM/AA',
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: TextFormField(
+                    controller: cvvController,
+                    keyboardType: TextInputType.number,
+                    obscureText: true,
+                    obscuringCharacter: '•',
+                    inputFormatters: [
+                      FilteringTextInputFormatter.digitsOnly,
+                      LengthLimitingTextInputFormatter(4),
+                    ],
+                    validator: validateCvv,
+                    decoration: const InputDecoration(
+                      labelText: 'CVV',
+                      hintText: '123',
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ] else
+            TextFormField(
+              controller: phoneController,
+              keyboardType: TextInputType.phone,
+              inputFormatters: [
+                FilteringTextInputFormatter.allow(RegExp(r'[0-9+ ]')),
+                LengthLimitingTextInputFormatter(14),
+              ],
+              validator: validatePhone,
+              decoration: InputDecoration(
+                labelText: 'Numero $methodLabel',
+                hintText: '+216 12 345 678',
+                prefixIcon: const Icon(Icons.phone_iphone_rounded),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _CardNumberFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final digits = newValue.text.replaceAll(RegExp(r'\D'), '').substring(
+      0,
+      newValue.text.replaceAll(RegExp(r'\D'), '').length.clamp(0, 19),
+    );
+    final buffer = StringBuffer();
+    for (var index = 0; index < digits.length; index++) {
+      if (index > 0 && index % 4 == 0) buffer.write(' ');
+      buffer.write(digits[index]);
+    }
+    final formatted = buffer.toString();
+    return TextEditingValue(
+      text: formatted,
+      selection: TextSelection.collapsed(offset: formatted.length),
+    );
+  }
+}
+
+class _ExpiryDateFormatter extends TextInputFormatter {
+  @override
+  TextEditingValue formatEditUpdate(
+    TextEditingValue oldValue,
+    TextEditingValue newValue,
+  ) {
+    final digits = newValue.text.replaceAll(RegExp(r'\D'), '');
+    final limited = digits.substring(0, digits.length.clamp(0, 4));
+    final formatted = limited.length > 2
+        ? '${limited.substring(0, 2)}/${limited.substring(2)}'
+        : limited;
+    return TextEditingValue(
+      text: formatted,
+      selection: TextSelection.collapsed(offset: formatted.length),
     );
   }
 }
