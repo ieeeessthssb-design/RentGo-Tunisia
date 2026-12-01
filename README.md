@@ -14,7 +14,7 @@ LINK GITHUB : (https://github.com/ieeeessthssb-design/RentGo-Tunisia)
 
 **RentGo Tunisia** is a mobile application designed to provide a convenient and accessible solution for renting electric bikes and scooters.
 
-Developed as an **end-of-year academic group project by a four-member team**, the project demonstrates the design and implementation of a full-stack mobile solution combining:
+Developed as an **internship project within IEEE ESSTHS SB & IEEE CS ESSTHS SBC by a three-member team**, the project demonstrates the design and implementation of a full-stack mobile solution combining:
 
 * A cross-platform mobile application built with **Flutter/Dart**
 * A **Node.js/Express REST API**
